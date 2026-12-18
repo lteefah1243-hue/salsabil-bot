@@ -18,12 +18,12 @@ function testAdmin() {
 /* الإعدادات من ورقة site: B1 = عدد الفوائد في الدفعة، B2 = تشغيل / إيقاف */
 function settings_() {
   try {
-    const v = SpreadsheetApp.openById(SHEET_ID).getSheetByName('site').getRange('B1:B3').getValues();
+    const v = SpreadsheetApp.openById(SHEET_ID).getSheetByName('site').getRange('B1:B5').getValues();
     const n = Number(v[0][0]);
-    return { batch: n >= 1 && n <= 30 ? n : 5, paused: String(v[1][0]).trim() === 'إيقاف',
-             seasonOff: String(v[2][0]).trim() === 'إيقاف' };
+    const off = i => String(v[i][0]).trim() === 'إيقاف';
+    return { batch: n >= 1 && n <= 30 ? n : 5, paused: off(1), seasonOff: off(2), podcastOff: off(3), weatherOff: off(4) };
   } catch (e) {
-    return { batch: 5, paused: false, seasonOff: false };
+    return { batch: 5, paused: false, seasonOff: false, podcastOff: false, weatherOff: false };
   }
 }
 
@@ -52,6 +52,7 @@ function postBatch() {
     if (rows.length === 0) {
       sendTelegram_(ADMIN_CHAT, 'تنبيه: انتهت فوائد السلسبيل المحمّلة في الجدول؛ لا يوجد ما يُنشر.', 'plain');
       seasonDaily_(conf);
+      morningExtras_(conf, [], data);
       return;
     }
 
@@ -88,6 +89,7 @@ function postBatch() {
       }
     }
     seasonDaily_(conf);
+    morningExtras_(conf, rows, data);
   } catch (e) {
     try { sendTelegram_(ADMIN_CHAT, 'تنبيه: تعذّر نشر دفعة السلسبيل: ' + e.message, 'plain'); } catch (_) {}
     throw e;
@@ -187,7 +189,7 @@ function esc_(s) {
 const ASK_MAX_RESULTS = 6;
 const ASK_PAGE = 8;
 const ASK_LOG_SHEET = 'سجل البوت';
-const ASK_BTN = { ai: '🤖 اسأل بسؤالك', season: '🗓️ مسائل الموسم', idx: '📚 الفهرس', rnd: '🎲 فائدة عشوائية', quiz: '🧠 اختبرني', help: 'ℹ️ طريقة الاستعمال' };
+const ASK_BTN = { ai: '🤖 اسأل بسؤالك', khilaf: '📌 مخالفات المذهب', hadith: '📜 فهرس الأحاديث', weather: '🌦️ أحكام الطقس', season: '🗓️ مسائل الموسم', idx: '📚 الفهرس', rnd: '🎲 فائدة عشوائية', quiz: '🧠 اختبرني', help: 'ℹ️ طريقة الاستعمال' };
 const ASK_STOP = new Set(('ما ماذا هل حكم في من على عن الى إلى او أو و ثم اذا إذا ان أن إن هو هي هذا هذه ذلك تلك التي الذي ' +
   'كيف متى لماذا لم لا يجوز يجب يصح مع بعد قبل عند كل بين اريد أريد ابي ابغى غير سؤال مسألة مساله السلام عليكم شيخ يا').split(' ').map(w => askNorm_(w)));
 
@@ -200,6 +202,7 @@ function doPost(e) {
     if (cache.get(key)) return;          // منع التكرار
     cache.put(key, '1', 21600);
     if (u.message && u.message.text) askHandleText_(u.message);
+    else if (u.message && (u.message.voice || u.message.audio)) askVoice_(u.message);
     else if (u.callback_query) askHandleCallback_(u.callback_query);
     else if (u.inline_query) askHandleInline_(u.inline_query);
   } catch (err) {
@@ -219,7 +222,13 @@ function askHandleText_(m) {
   }
   if (q === '/quiz' || q === ASK_BTN.quiz) return askQuiz_(chat);
   if (q === '/season' || q === ASK_BTN.season) return askSeason_(chat, null, 0);
+  if (q === '/khilaf' || q === ASK_BTN.khilaf) return askKhilafKitabs_(chat, null);
+  if (q === '/hadith' || q === ASK_BTN.hadith) return askHadithMenu_(chat, null);
+  if (q === '/weather' || q === ASK_BTN.weather) return askWeather_(m);
+  if (CacheService.getScriptCache().get('st_city_' + chat)) return weatherSetCity_(m, q);
+  if (/^(حديث|الحديث)\s+\S/.test(q)) return askHadithSearch_(chat, q.replace(/^(حديث|الحديث)\s+/, ''));
   if (q === '/stats' && String(chat) === ADMIN_CHAT) return askStats_(chat);
+  if (q === '/podcast' && String(chat) === ADMIN_CHAT) { askSend_(chat, '⏳ أجهّز حلقة تجريبية…'); try { podcastDaily_([], null, chat); } catch (e) { askSend_(chat, 'خطأ: ' + e.message); } return; }
   if (q === '/ask' || q === ASK_BTN.ai) {
     return askSend_(chat, '🤖 اكتب سؤالك كاملًا كما تسأل الشيخ، مثل:\n\n«ولدتُ ولادة قيصرية، ونزلت علامة الطهر بعد الأربعين بثلاثة أيام فاغتسلت، ثم رجع الدم. هل هو استحاضة أو نفاس؟»\n\nوأبحث لك في «السلسبيل في شرح الدليل» وأجيبك منه.');
   }
@@ -287,7 +296,11 @@ function askWelcome_(chat) {
       'اكتب موضوع المسألة بكلمات قليلة، وأرسل لك ما في «السلسبيل في شرح الدليل»: الأقوال وأدلتها والترجيح وموضعه من الكتاب.\n\n' +
       'أمثلة: المسح على الجوارب • نواقض الوضوء • صلاة المسافر • زكاة الحلي\n\n' +
       ASK_BTN.ai + ': اكتب سؤالك كاملًا بحالتك وتفاصيلها، فأجيبك من الكتاب\n' +
+      '🎙️ أرسل سؤالك رسالةً صوتية، فأجيبك صوتًا ونصًّا\n' +
       ASK_BTN.season + ': مسائل الموسم الحالي (الشتاء، رمضان، الحج…)\n' +
+      ASK_BTN.khilaf + ': المسائل التي رجّح فيها المؤلف خلاف المذهب\n' +
+      ASK_BTN.hadith + ': أحاديث الكتاب مرتبة بمصادرها، أو اكتب: حديث + كلمات منه\n' +
+      ASK_BTN.weather + ': مسائل المطر والبرد في مدينتك كل صباح\n' +
       ASK_BTN.idx + ': تصفح الكتب والأبواب\n' +
       '🖼️ تحت كل مسألة زر يصنع منها صورة جميلة لحالات الواتساب\n' +
       '📄 ملف PDF منسّق للمسألة أو الباب أو الكتاب (من الفهرس)\n' +
@@ -295,7 +308,8 @@ function askWelcome_(chat) {
       ASK_BTN.rnd + ': فائدة مختارة\n\n' +
       '💡 تستطيع البحث من أي محادثة: اكتب معرّف البوت ثم المسألة، وأرسل الفائدة لمن تشاء.\n\n' +
       'قناة الفوائد اليومية: @salsabil_fawaid',
-    reply_markup: { keyboard: [[{ text: ASK_BTN.ai }], [{ text: ASK_BTN.season }, { text: ASK_BTN.idx }], [{ text: ASK_BTN.quiz }, { text: ASK_BTN.rnd }], [{ text: ASK_BTN.help }]],
+    reply_markup: { keyboard: [[{ text: ASK_BTN.ai }], [{ text: ASK_BTN.idx }, { text: ASK_BTN.season }], [{ text: ASK_BTN.khilaf }, { text: ASK_BTN.hadith }],
+                               [{ text: ASK_BTN.weather }, { text: ASK_BTN.quiz }], [{ text: ASK_BTN.rnd }, { text: ASK_BTN.help }]],
                     resize_keyboard: true, is_persistent: true }
   });
 }
@@ -315,6 +329,15 @@ function askHandleCallback_(cq) {
   else if (p[0] === 'c') askCard_(chat, +p[1]);
   else if (p[0] === 's') askSeason_(chat, mid, +(p[1] || 0));
   else if (p[0] === 'pm' || p[0] === 'pb' || p[0] === 'pk') askPdf_(chat, p);
+  else if (p[0] === 'v') askListenMasala_(chat, +p[1]);
+  else if (p[0] === 'va') askListenAnswer_(chat);
+  else if (p[0] === 'xk') askKhilafKitabs_(chat, mid);
+  else if (p[0] === 'x') askKhilafList_(chat, mid, +p[1], +(p[2] || 0));
+  else if (p[0] === 'hm') askHadithMenu_(chat, mid);
+  else if (p[0] === 'hs') askHadithList_(chat, mid, p[1], +(p[2] || 0));
+  else if (p[0] === 'hi') askHadithShow_(chat, +p[1]);
+  else if (p[0] === 'wc') { CacheService.getScriptCache().put('st_city_' + chat, '1', 600); askSend_(chat, '🌦️ اكتب اسم مدينتك، مثل: تبوك'); }
+  else if (p[0] === 'wo') weatherOff_(chat);
 }
 
 /* ---------- الفهرس: كتاب ← باب ← مسألة ---------- */
@@ -425,7 +448,8 @@ function askFaidaText_(r) {
 }
 function askSendFaida_(chat, r) {
   askApi_('sendMessage', { chat_id: chat, text: askFaidaText_(r).slice(0, 4096), disable_web_page_preview: true,
-    reply_markup: { inline_keyboard: [[{ text: '🖼️ صورة للحالات', callback_data: 'c:' + r.row }, { text: '📄 PDF', callback_data: 'pm:' + r.row }]] } });
+    reply_markup: { inline_keyboard: [[{ text: '🖼️ صورة للحالات', callback_data: 'c:' + r.row }, { text: '📄 PDF', callback_data: 'pm:' + r.row }],
+                                      [{ text: '🔊 استمع للمسألة', callback_data: 'v:' + r.row }]] } });
 }
 
 function askBotName_() {
@@ -599,7 +623,8 @@ function askIsQuestion_(q) {
   return /[؟?]/.test(q) || words >= 7;
 }
 
-function askAI_(m, q) {
+function askAI_(m, q, opts) {
+  opts = opts || {};
   const chat = m.chat.id;
   const uid = String(m.from.id);
   if (uid !== ADMIN_CHAT) {
@@ -651,9 +676,12 @@ function askAI_(m, q) {
     const out = '🤖 الجواب من «السلسبيل في شرح الدليل»\n\n' + ans.trim() +
       '\n\n—\nهذا جواب آلي مستخرج من الكتاب؛ في المسائل الخاصة والدقيقة يُرجع إلى أهل العلم.';
     aiSendLong_(chat, out);
+    try { CacheService.getScriptCache().put('ans_' + chat, ans.trim().slice(0, 9000), 21600); } catch (e) {}
     const kb = src.map(it => [{ text: '📖 ' + it.title.slice(0, 55), callback_data: 'r:' + it.row }]);
+    kb.push([{ text: '🔊 استمع للجواب', callback_data: 'va' }]);
     askApi_('sendMessage', { chat_id: chat, text: 'نصوص المسائل التي اعتمد عليها الجواب:', reply_markup: { inline_keyboard: kb } });
-    askLog_(m, q, '🤖 ' + src.map(it => it.title).join(' ؛ '));
+    askLog_(m, q, (opts.voice ? '🎙️ ' : '🤖 ') + src.map(it => it.title).join(' ؛ '));
+    if (opts.voice) askSpeak_(chat, ans.trim(), '🔊 الجواب صوتًا');
   } catch (e) {
     console.error(e);
     askLog_(m, q, '— خطأ في الإجابة الذكية: ' + e.message);
@@ -676,7 +704,7 @@ function aiSendLong_(chat, text) {
 function aiGemini_(prompt, system, json) {
   const key = PropertiesService.getScriptProperties().getProperty('GEMINI_KEY');
   if (!key) throw new Error('لم يُضبط GEMINI_KEY');
-  const body = { contents: [{ role: 'user', parts: [{ text: prompt }] }],
+  const body = { contents: [{ role: 'user', parts: Array.isArray(prompt) ? prompt : [{ text: prompt }] }],
                  systemInstruction: { parts: [{ text: system }] } };
   if (json) body.generationConfig = { responseMimeType: 'application/json' };
   let lastErr = '';
@@ -1273,6 +1301,420 @@ function pdfTest() {
   if (bi < 0) bi = 0;
   PropertiesService.getScriptProperties().getKeys().filter(k => k.indexOf('pdf_') === 0).forEach(k => PropertiesService.getScriptProperties().deleteProperty(k));
   askPdf_(ADMIN_CHAT, ['pb', String(ki), String(bi)]);
+}
+
+/* ================== الصوت: كلّمه ويكلّمك، والاستماع للمسائل ================== */
+const TTS_VER = 't1';
+
+/* سؤال صوتي: يُفرَّغ نصًّا ثم يُجاب عنه نصًّا وصوتًا */
+function askVoice_(m) {
+  const chat = m.chat.id;
+  const f = m.voice || m.audio;
+  if (!PropertiesService.getScriptProperties().getProperty('GEMINI_KEY')) return askSend_(chat, 'الأسئلة الصوتية غير مفعّلة الآن.');
+  if ((f.duration || 0) > 120) return askSend_(chat, 'أرسل سؤالك في رسالة صوتية أقصر من دقيقتين.');
+  askApi_('sendChatAction', { chat_id: chat, action: 'typing' });
+  try {
+    const fr = askApi_('getFile', { file_id: f.file_id });
+    if (!fr.ok) throw new Error(fr.description);
+    const token = PropertiesService.getScriptProperties().getProperty('ASK_TOKEN');
+    const bytes = UrlFetchApp.fetch('https://api.telegram.org/file/bot' + token + '/' + fr.result.file_path).getBlob().getBytes();
+    const mime = (f.mime_type || 'audio/ogg').replace('audio/opus', 'audio/ogg');
+    const txt = aiGemini_([
+      { inlineData: { mimeType: mime, data: Utilities.base64Encode(bytes) } },
+      { text: 'فرّغ هذا التسجيل الصوتي العربي نصًّا كما قيل تمامًا، بالعربية الفصحى في الكتابة، دون أي تعليق أو زيادة. إن لم يكن فيه كلام مفهوم فاكتب: لا يوجد' }
+    ], 'أنت تفرّغ التسجيلات الصوتية العربية إلى نص بدقة.', false).trim();
+    if (!txt || txt === 'لا يوجد' || txt.length < 4) return askSend_(chat, 'لم أفهم التسجيل، أعده بصوت أوضح أو اكتب سؤالك.');
+    askSend_(chat, '🎙️ فهمت سؤالك:\n«' + txt + '»');
+    askAI_(m, txt, { voice: true });
+  } catch (e) {
+    console.error(e);
+    askSend_(chat, 'تعذّر فهم التسجيل الآن، جرّب بعد قليل أو اكتب سؤالك.');
+  }
+}
+
+function askListenMasala_(chat, row) {
+  const it = askData_().find(x => x.row === row);
+  if (!it) return;
+  const props = PropertiesService.getScriptProperties();
+  const key = 'aud_' + TTS_VER + '_' + row;
+  const saved = props.getProperty(key);
+  const token = props.getProperty('ASK_TOKEN');
+  if (saved && tgAudio_(token, chat, saved, '🔊 ' + it.title, it.title).ok) return;
+  const id = askSpeak_(chat, ttsMasalaText_(it), '🔊 ' + it.title, it.title);
+  if (id) props.setProperty(key, id);
+}
+
+function askListenAnswer_(chat) {
+  const a = CacheService.getScriptCache().get('ans_' + chat);
+  if (!a) return askSend_(chat, 'انتهت مدة الجواب المحفوظ، اسأل مرة أخرى.');
+  askSpeak_(chat, a, '🔊 الجواب صوتًا');
+}
+
+/* نص المسألة مهيأً للقراءة: بلا رموز ولا توثيق، والآيات يُشار إليها ولا تُقرأ آليًّا */
+function ttsMasalaText_(it) {
+  const lines = it.text.split('\n');
+  const sep = lines.findIndex(l => /^ـ{3,}/.test(l.trim()));
+  const body = (sep === -1 ? lines : lines.slice(0, sep)).filter(l => !l.startsWith('📖')).join('\n');
+  return 'مسألة: ' + it.title + '.\n' + ttsClean_(body.replace(/^📚.*\n/, '').replace(/✦.*\n/, ''));
+}
+function ttsClean_(s) {
+  return cardClean_(String(s), false)
+    .replace(/﴿[^﴾]*﴾/g, 'الآيةَ الكريمة')
+    .replace(/ﷺ/g, 'صلى الله عليه وسلم')
+    .replace(/[«»"]/g, '').replace(/\n{2,}/g, '\n').trim();
+}
+
+/* يحوّل النص إلى صوت ويرسله؛ يعيد معرّف الملف في تيليجرام */
+function askSpeak_(chat, text, caption, title) {
+  askApi_('sendChatAction', { chat_id: chat, action: 'record_voice' });
+  try {
+    const wav = ttsMake_(ttsClean_(text).slice(0, 2500), 'اقرأ النص التالي بالعربية الفصحى بصوت هادئ رصين واضح، بلا موسيقى:');
+    const token = PropertiesService.getScriptProperties().getProperty('ASK_TOKEN');
+    const r = tgAudio_(token, chat, wav, caption, title || 'اسأل السلسبيل');
+    if (!r.ok) throw new Error(r.description);
+    const a = r.result.audio || r.result.document || r.result.voice || {};
+    return a.file_id || '';
+  } catch (e) {
+    console.error(e);
+    askSend_(chat, 'تعذّر تحويل النص إلى صوت الآن، حاول بعد قليل.');
+    if (String(chat) !== ADMIN_CHAT) try { sendTelegram_(ADMIN_CHAT, 'تنبيه: خطأ في الصوت: ' + e.message, 'plain'); } catch (_) {}
+    return '';
+  }
+}
+
+function tgAudio_(token, chat, audio, caption, title) {
+  const base = { chat_id: String(chat), caption: String(caption || '').slice(0, 1024) };
+  let res = UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/sendAudio',
+    { method: 'post', payload: Object.assign({ audio: audio, title: String(title || '').slice(0, 60), performer: 'السلسبيل في شرح الدليل' }, base), muteHttpExceptions: true });
+  let j = JSON.parse(res.getContentText());
+  if (!j.ok && typeof audio !== 'string') {
+    res = UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/sendDocument',
+      { method: 'post', payload: Object.assign({ document: audio }, base), muteHttpExceptions: true });
+    j = JSON.parse(res.getContentText());
+  }
+  return j;
+}
+
+/* Gemini TTS: نص ← ملف WAV */
+function ttsMake_(text, style) {
+  const key = PropertiesService.getScriptProperties().getProperty('GEMINI_KEY');
+  if (!key) throw new Error('لم يُضبط GEMINI_KEY');
+  const voice = PropertiesService.getScriptProperties().getProperty('TTS_VOICE') || 'Charon';
+  const body = { contents: [{ parts: [{ text: (style ? style + '\n\n' : '') + text }] }],
+                 generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } } };
+  let lastErr = '';
+  for (const model of ttsModels_()) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
+        method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': key }, payload: JSON.stringify(body), muteHttpExceptions: true });
+      const code = res.getResponseCode();
+      let j = {}; try { j = JSON.parse(res.getContentText()); } catch (e) {}
+      if (code === 200) {
+        const part = ((((j.candidates || [])[0] || {}).content || {}).parts || []).find(p => p.inlineData);
+        if (part) {
+          const rate = Number((part.inlineData.mimeType.match(/rate=(\d+)/) || [])[1] || 24000);
+          return pcmToWav_(part.inlineData.data, rate);
+        }
+        lastErr = model + ': لا صوت في الجواب'; break;
+      }
+      lastErr = model + ' ' + code + ': ' + ((j.error && j.error.message) || '').slice(0, 150);
+      if (code === 429 || code >= 500) { Utilities.sleep(3000 * (attempt + 1)); continue; }
+      break;
+    }
+  }
+  throw new Error('TTS: ' + lastErr);
+}
+
+function ttsModels_() {
+  const props = PropertiesService.getScriptProperties();
+  const fixed = props.getProperty('TTS_MODEL');
+  const c = CacheService.getScriptCache();
+  let list = null;
+  try { list = JSON.parse(c.get('tmodels') || 'null'); } catch (e) {}
+  if (!list) {
+    list = [];
+    try {
+      const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', {
+        headers: { 'x-goog-api-key': props.getProperty('GEMINI_KEY') }, muteHttpExceptions: true });
+      const names = (JSON.parse(res.getContentText()).models || [])
+        .filter(x => (x.supportedGenerationMethods || []).indexOf('generateContent') !== -1)
+        .map(x => x.name.replace('models/', '')).filter(n => /tts/.test(n));
+      const ver = n => (n.match(/[\d.]+/) || ['0'])[0].split('.').map(Number);
+      names.sort((a, b) => { const x = ver(a), y = ver(b); return (y[0] - x[0]) || ((y[1] || 0) - (x[1] || 0)) || (/flash/.test(b) - /flash/.test(a)); });
+      list = names.slice(0, 4);
+    } catch (e) { console.error(e); }
+    if (!list.length) list = ['gemini-3.1-flash-tts-preview'];
+    c.put('tmodels', JSON.stringify(list), 21600);
+  }
+  return fixed ? [fixed].concat(list.filter(m => m !== fixed)) : list;
+}
+
+function pcmToWav_(b64, rate) {
+  const pcm = Utilities.base64Decode(b64);
+  const n = pcm.length, h = [];
+  const str = s => { for (let i = 0; i < s.length; i++) h.push(s.charCodeAt(i)); };
+  const u32 = v => h.push(v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >>> 24) & 255);
+  const u16 = v => h.push(v & 255, (v >> 8) & 255);
+  str('RIFF'); u32(36 + n); str('WAVE'); str('fmt '); u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16); str('data'); u32(n);
+  const out = h.map(x => (x > 127 ? x - 256 : x));
+  for (let i = 0; i < n; i++) out.push(pcm[i]);
+  return Utilities.newBlob(out, 'audio/wav', 'salsabil.wav');
+}
+
+/* شغّلها من المحرر: يصلك صوت مسألة «أكثر مدة النفاس» */
+function voiceTest() {
+  const it = askData_().find(x => x.title.indexOf('أكثر مدة النفاس') !== -1) || askData_()[0];
+  PropertiesService.getScriptProperties().deleteProperty('aud_' + TTS_VER + '_' + it.row);
+  askListenMasala_(ADMIN_CHAT, it.row);
+}
+
+/* ================== بودكاست السلسبيل اليومي ================== */
+function morningExtras_(conf, rows, data) {
+  if (new Date().getHours() >= 12) return;              // مع الدفعة الصباحية فقط
+  if (!conf.podcastOff) { try { podcastDaily_(rows, data); } catch (e) { try { sendTelegram_(ADMIN_CHAT, 'تنبيه: تعذّر نشر بودكاست اليوم: ' + e.message, 'plain'); } catch (_) {} } }
+  if (!conf.weatherOff) { try { weatherDaily_(); } catch (e) { try { sendTelegram_(ADMIN_CHAT, 'تنبيه: تعذّر إرسال أحكام الطقس: ' + e.message, 'plain'); } catch (_) {} } }
+}
+
+/* يختار مسألة خلافية من دفعة الصباح، ويكتب لها حلقة قصيرة ويحوّلها إلى صوت في القناة */
+function podcastDaily_(rows, data, chat) {
+  if (!PropertiesService.getScriptProperties().getProperty('GEMINI_KEY')) return;
+  const all = askData_();
+  let pool = (rows || []).map(r => all.find(x => x.row === r)).filter(Boolean);
+  if (!pool.length) pool = all.filter(x => /^\d+$/.test(x.msg)).slice(-10);
+  const it = pool.find(x => /🔹 القول/.test(x.text)) || pool[0];
+  if (!it) return;
+  const script = aiGemini_(
+    'نص المسألة من كتاب «السلسبيل في شرح الدليل»:\n\n' + it.kitab + '\n' + it.text,
+    [
+      'اكتب نص حلقة صوتية قصيرة اسمها «بودكاست السلسبيل»، تُقرأ في نحو دقيقتين (٢٢٠ إلى ٢٨٠ كلمة)، بالعربية الفصحى الميسرة.',
+      'البنية: افتتاح قصير «السلام عليكم ورحمة الله وبركاته، وأهلًا بكم في بودكاست السلسبيل»، ثم عرض المسألة سؤالًا، ثم الأقوال بإيجاز مع أبرز دليل لكل قول، ثم ترجيح المؤلف وسببه، ثم فائدة عملية في جملة، ثم ختام قصير يدعو لمتابعة قناة فوائد السلسبيل.',
+      'القواعد: اعتمد على النص المعطى وحده، ولا تضف قولًا ولا دليلًا ولا حكمًا من عندك، على منهج أهل السنة والجماعة.',
+      'لا تكتب نص أي آية قرآنية، بل أشر إليها فقط، مثل: «واستدلوا بآية من سورة الطلاق».',
+      'لا تذكر أرقام الحواشي ولا التخريج ولا أرقام الصفحات. اكتب نصًّا متصلًا للقراءة فقط، بلا عناوين ولا رموز ولا تنسيق.'
+    ].join('\n'), false).trim();
+  const wav = ttsMake_(script, 'اقرأ هذه الحلقة بالعربية الفصحى بصوت هادئ رصين دافئ، بإيقاع متوسط، بلا موسيقى:');
+  const token = PropertiesService.getScriptProperties().getProperty('BOT_TOKEN');
+  const link = /^\d+$/.test(it.msg) ? '\n📖 المسألة مكتوبة بأدلتها: https://t.me/salsabil_fawaid/' + it.msg : '';
+  const cap = '🎧 بودكاست السلسبيل\n«' + it.title + '»' + link + '\n\n🤖 اسأل السلسبيل: @' + (askBotName_() || 'salsabil_ask_bot') + '\n#بودكاست_السلسبيل';
+  const r = tgAudio_(token, chat || CHANNEL, wav, cap, 'بودكاست السلسبيل — ' + it.title);
+  if (!r.ok) throw new Error(r.description);
+}
+
+/* شغّلها من المحرر: تصلك حلقة تجريبية (لا تُنشر في القناة) */
+function podcastTest() { podcastDaily_([], null, ADMIN_CHAT); }
+
+/* ================== أحكام الطقس ================== */
+const WX_SHEET = 'الطقس';
+
+function wxSheet_() {
+  const ss = SpreadsheetApp.openById(SHEET_ID);
+  let sh = ss.getSheetByName(WX_SHEET);
+  if (!sh) { sh = ss.insertSheet(WX_SHEET); sh.appendRow(['المستخدم', 'المدينة', 'خط العرض', 'خط الطول', 'مفعّل']); sh.setRightToLeft(true); }
+  return sh;
+}
+function wxUser_(chat) {
+  const v = wxSheet_().getDataRange().getValues();
+  for (let i = 1; i < v.length; i++) if (String(v[i][0]) === String(chat)) return { i: i + 1, city: v[i][1], lat: +v[i][2], lon: +v[i][3], on: v[i][4] !== 'لا' };
+  return null;
+}
+
+function askWeather_(m) {
+  const chat = m.chat.id;
+  const u = wxUser_(chat);
+  if (!u) {
+    CacheService.getScriptCache().put('st_city_' + chat, '1', 600);
+    return askSend_(chat, '🌦️ أحكام الطقس\nكل صباح أنظر في طقس مدينتك؛ فإن كان مطرًا أو بردًا شديدًا أو حرًّا شديدًا أرسلت لك مسائله من «السلسبيل»: الجمع للمطر، والتيمم للبرد، والمسح على الخفين، والإبراد بالظهر.\n\nاكتب اسم مدينتك، مثل: تبوك');
+  }
+  const w = wxToday_(u.lat, u.lon);
+  const items = wxMasail_(w, askData_());
+  const kb = items.map(x => [{ text: '✦ ' + x.it.title.slice(0, 55), callback_data: 'r:' + x.it.row }]);
+  kb.push([{ text: '🏙️ تغيير المدينة', callback_data: 'wc' }, { text: u.on ? '🔕 إيقاف التنبيه' : '🔔 تشغيل التنبيه', callback_data: 'wo' }]);
+  askApi_('sendMessage', { chat_id: chat, text: '🌦️ طقس ' + u.city + ' اليوم: ' + wxDesc_(w) + '\n' +
+    (items.length ? 'مسائل تناسب طقس اليوم:' : 'لا توجد مسائل خاصة بطقس اليوم.') +
+    '\n\n' + (u.on ? '🔔 التنبيه الصباحي مفعّل.' : '🔕 التنبيه الصباحي موقوف.'), reply_markup: { inline_keyboard: kb } });
+}
+
+function weatherSetCity_(m, q) {
+  const chat = m.chat.id;
+  CacheService.getScriptCache().remove('st_city_' + chat);
+  const res = UrlFetchApp.fetch('https://geocoding-api.open-meteo.com/v1/search?count=1&language=ar&name=' + encodeURIComponent(q.trim()), { muteHttpExceptions: true });
+  const g = ((JSON.parse(res.getContentText() || '{}').results) || [])[0];
+  if (!g) return askSend_(chat, 'لم أجد مدينة باسم «' + q + '». اضغط ' + ASK_BTN.weather + ' وجرّب اسمًا آخر.');
+  const sh = wxSheet_(), u = wxUser_(chat);
+  const row = [String(chat), g.name + (g.country ? '، ' + g.country : ''), g.latitude, g.longitude, 'نعم'];
+  if (u) sh.getRange(u.i, 1, 1, 5).setValues([row]); else sh.appendRow(row);
+  askSend_(chat, '✅ حُفظت مدينتك: ' + row[1] + '\nسيصلك كل صباح ما يناسب طقسها من المسائل، إن كان فيه مطر أو برد أو حر شديد.');
+  askWeather_(m);
+}
+
+function weatherOff_(chat) {
+  const u = wxUser_(chat); if (!u) return;
+  wxSheet_().getRange(u.i, 5).setValue(u.on ? 'لا' : 'نعم');
+  askSend_(chat, u.on ? '🔕 أوقفت تنبيه الطقس الصباحي.' : '🔔 شغّلت تنبيه الطقس الصباحي.');
+}
+
+function wxToday_(lat, lon) {
+  const c = CacheService.getScriptCache(), k = 'wx_' + lat.toFixed(1) + '_' + lon.toFixed(1);
+  const hit = c.get(k); if (hit) return JSON.parse(hit);
+  const res = UrlFetchApp.fetch('https://api.open-meteo.com/v1/forecast?latitude=' + lat + '&longitude=' + lon +
+    '&daily=weathercode,precipitation_sum,temperature_2m_min,temperature_2m_max,windspeed_10m_max&timezone=auto&forecast_days=1', { muteHttpExceptions: true });
+  const d = (JSON.parse(res.getContentText() || '{}').daily) || {};
+  const w = { code: (d.weathercode || [0])[0], rain: (d.precipitation_sum || [0])[0], tmin: (d.temperature_2m_min || [20])[0], tmax: (d.temperature_2m_max || [25])[0], wind: (d.windspeed_10m_max || [0])[0] };
+  c.put(k, JSON.stringify(w), 3 * 3600);
+  return w;
+}
+
+function wxDesc_(w) {
+  const rain = w.rain >= 1 || [51,53,55,56,57,61,63,65,66,67,80,81,82,95,96,99].indexOf(w.code) !== -1;
+  const p = [];
+  if (rain) p.push('🌧️ مطر (' + w.rain + ' ملم)');
+  if (w.tmin <= 5) p.push('❄️ برد شديد (الصغرى ' + Math.round(w.tmin) + '°)');
+  if (w.tmax >= 42) p.push('🔥 حر شديد (العظمى ' + Math.round(w.tmax) + '°)');
+  if (w.wind >= 45) p.push('💨 رياح شديدة (' + Math.round(w.wind) + ' كم/س)');
+  return p.length ? p.join('، ') : 'معتدل (' + Math.round(w.tmin) + '° – ' + Math.round(w.tmax) + '°)';
+}
+
+function wxMasail_(w, data) {
+  const out = [];
+  const add = (re, field, n) => data.filter(x => re.test(x[field])).slice(0, n).forEach(it => { if (!out.some(o => o.it.row === it.row)) out.push({ it }); });
+  const rain = w.rain >= 1 || [51,53,55,56,57,61,63,65,66,67,80,81,82,95,96,99].indexOf(w.code) !== -1;
+  if (rain || w.wind >= 45) { add(/المطر|الوحل|الريح/, 'title', 4); add(/فصل في الجمع/, 'bab', 2); }
+  if (w.tmin <= 5) { add(/البرد/, 'title', 2); add(/مسح الخفين/, 'bab', 3); }
+  if (w.tmax >= 42) add(/الإبراد|شدة الحر|الحر/, 'title', 2);
+  return out.slice(0, 6);
+}
+
+/* كل صباح: يرسل لكل مشترك مسائل طقس مدينته إن كان فيه ما يستدعي */
+function weatherDaily_() {
+  const v = wxSheet_().getDataRange().getValues().slice(1);
+  if (!v.length) return;
+  const data = askData_();
+  v.forEach(r => {
+    if (r[4] === 'لا') return;
+    try {
+      const w = wxToday_(+r[2], +r[3]);
+      const items = wxMasail_(w, data);
+      if (!items.length) return;
+      askApi_('sendMessage', { chat_id: r[0], text: '🌦️ صباح الخير، طقس ' + r[1] + ' اليوم: ' + wxDesc_(w) + '\nمسائل تهمّك اليوم من «السلسبيل»:',
+        reply_markup: { inline_keyboard: items.map(x => [{ text: '✦ ' + x.it.title.slice(0, 55), callback_data: 'r:' + x.it.row }]) } });
+    } catch (e) { console.error(e); }
+  });
+}
+
+/* ================== ما خالف فيه المؤلف المذهب ================== */
+const ASK_ORD2 = { 'الأول': 0, 'الثاني': 1, 'الثالث': 2, 'الرابع': 3, 'الخامس': 4, 'السادس': 5 };
+
+function khilafItems_(data) {
+  return (data || askData_()).filter(it => {
+    const L = it.text.split('\n');
+    const qs = L.filter(l => l.startsWith('🔹 القول'));
+    const tr = L.find(l => l.startsWith('⚖️'));
+    if (qs.length && tr) {
+      const mi = qs.findIndex(q => /وهو المذهب|هو المذهب|الصحيح من مذهب الحنابلة|المشهور عند الحنابلة|المذهب عند الحنابلة|وهو مذهب الحنابلة/.test(q));
+      const m = tr.match(/القول (الأول|الثاني|الثالث|الرابع|الخامس|السادس)/);
+      return mi >= 0 && m && ASK_ORD2[m[1]] !== mi;
+    }
+    return /صاحب الدليل/.test(it.text) && /(محل نظر|والصحيح|والصواب)/.test(it.text);
+  });
+}
+
+function askKhilafKitabs_(chat, mid) {
+  const items = khilafItems_();
+  const ks = [];
+  items.forEach(it => { let k = ks.find(x => x.name === it.kitab); if (!k) { k = { name: it.kitab, n: 0 }; ks.push(k); } k.n++; });
+  const tree = askTree_().map(k => k.name);
+  const kb = ks.map(k => [{ text: '📗 ' + k.name + ' (' + askAr_(k.n) + ')', callback_data: 'x:' + tree.indexOf(k.name) + ':0' }]);
+  askMenu_(chat, mid, '📌 ما رجّح فيه المؤلف خلاف المذهب الحنبلي\n' + askAr_(items.length) + ' مسألة في «السلسبيل في شرح الدليل».\nاختر الكتاب:', kb);
+}
+
+function askKhilafList_(chat, mid, ki, pg) {
+  const kname = askTree_()[ki] && askTree_()[ki].name;
+  const items = khilafItems_().filter(it => it.kitab === kname);
+  if (!items.length) return;
+  const pages = Math.ceil(items.length / ASK_PAGE);
+  const kb = items.slice(pg * ASK_PAGE, pg * ASK_PAGE + ASK_PAGE).map(it => [{ text: '✦ ' + it.title.slice(0, 60), callback_data: 'r:' + it.row }]);
+  const nav = [];
+  if (pg > 0) nav.push({ text: '→ السابق', callback_data: 'x:' + ki + ':' + (pg - 1) });
+  if (pg < pages - 1) nav.push({ text: 'التالي ←', callback_data: 'x:' + ki + ':' + (pg + 1) });
+  if (nav.length) kb.push(nav);
+  kb.push([{ text: '↩️ الكتب', callback_data: 'xk' }]);
+  askMenu_(chat, mid, '📌 ' + kname + ': ما خالف فيه المؤلف المذهب (' + askAr_(items.length) + ')' + (pages > 1 ? '\nصفحة ' + askAr_(pg + 1) + ' من ' + askAr_(pages) : ''), kb);
+}
+
+/* ================== فهرس الأحاديث والآثار ================== */
+const HD_SRC = [['bm', 'متفق عليه (البخاري ومسلم)'], ['b', 'البخاري'], ['m', 'مسلم'], ['d', 'أبو داود'], ['t', 'الترمذي'], ['n', 'النسائي'], ['j', 'ابن ماجه'], ['a', 'أحمد'], ['w', 'الموطأ'], ['o', 'غيرها']];
+
+function hadithIndex_() {
+  const out = [], seen = {};
+  askData_().forEach(it => {
+    const L = it.text.split('\n');
+    const sep = L.findIndex(l => /^ـ{3,}/.test(l.trim()));
+    if (sep === -1) return;
+    const notes = {};
+    L.slice(sep + 1).forEach(l => { const m = l.trim().match(/^\(([٠-٩]+)\)\s*(.+)$/); if (m) notes[m[1]] = m[2]; });
+    const body = L.slice(0, sep).join('\n');
+    const re = /«([^»]{8,400})»\s*\(([٠-٩]+)\)/g;
+    let m;
+    while ((m = re.exec(body))) {
+      const n = notes[m[2]] || '';
+      if (!/البخاري|مسلم|أبو داود|الترمذي|النسائي|ابن ماجه|أحمد|الموطأ|ابن حبان|الدارقطني|البيهقي|الحاكم|ابن خزيمة|عبد الرزاق|ابن أبي شيبة|الدارمي/.test(n)) continue;
+      const k = askNorm_(m[1]).slice(0, 60);
+      if (seen[k]) continue;
+      seen[k] = 1;
+      out.push({ h: m[1].trim(), n: n.trim(), row: it.row, title: it.title });
+    }
+  });
+  return out;
+}
+
+function hdIn_(x, code) {
+  const has = s => x.n.indexOf(s) !== -1;
+  switch (code) {
+    case 'bm': return has('البخاري') && has('مسلم');
+    case 'b': return has('البخاري'); case 'm': return has('مسلم');
+    case 'd': return has('أبو داود'); case 't': return has('الترمذي'); case 'n': return has('النسائي');
+    case 'j': return has('ابن ماجه'); case 'a': return has('أحمد'); case 'w': return has('الموطأ');
+    default: return !/البخاري|مسلم|أبو داود|الترمذي|النسائي|ابن ماجه|أحمد|الموطأ/.test(x.n);
+  }
+}
+
+function askHadithMenu_(chat, mid) {
+  const idx = hadithIndex_();
+  const kb = HD_SRC.map(([c, name]) => [{ text: '📜 ' + name + ' (' + askAr_(idx.filter(x => hdIn_(x, c)).length) + ')', callback_data: 'hs:' + c + ':0' }]);
+  askMenu_(chat, mid, '📜 فهرس الأحاديث والآثار في «السلسبيل في شرح الدليل»\n' + askAr_(idx.length) + ' حديثًا وأثرًا مخرّجًا.\n\nاختر المصدر، أو اكتب للبوت: حديث + كلمات منه\nمثل: حديث إنما الأعمال بالنيات', kb);
+}
+
+function askHadithList_(chat, mid, code, pg) {
+  const idx = hadithIndex_();
+  const list = idx.map((x, i) => ({ x, i })).filter(o => hdIn_(o.x, code));
+  const name = (HD_SRC.find(s => s[0] === code) || [0, ''])[1];
+  const pages = Math.max(1, Math.ceil(list.length / ASK_PAGE));
+  const kb = list.slice(pg * ASK_PAGE, pg * ASK_PAGE + ASK_PAGE).map(o => [{ text: '«' + o.x.h.slice(0, 55) + (o.x.h.length > 55 ? '…' : '') + '»', callback_data: 'hi:' + o.i }]);
+  const nav = [];
+  if (pg > 0) nav.push({ text: '→ السابق', callback_data: 'hs:' + code + ':' + (pg - 1) });
+  if (pg < pages - 1) nav.push({ text: 'التالي ←', callback_data: 'hs:' + code + ':' + (pg + 1) });
+  if (nav.length) kb.push(nav);
+  kb.push([{ text: '↩️ المصادر', callback_data: 'hm' }]);
+  askMenu_(chat, mid, '📜 ' + name + ' (' + askAr_(list.length) + ')\nصفحة ' + askAr_(pg + 1) + ' من ' + askAr_(pages), kb);
+}
+
+function askHadithShow_(chat, i) {
+  const x = hadithIndex_()[i];
+  if (!x) return;
+  askApi_('sendMessage', { chat_id: chat, text: '📜 «' + x.h + '»\n\n📚 التخريج: ' + x.n + '\n\n✦ استدل به المؤلف في مسألة: ' + x.title,
+    reply_markup: { inline_keyboard: [[{ text: '📖 المسألة كاملة', callback_data: 'r:' + x.row }]] } });
+}
+
+function askHadithSearch_(chat, q) {
+  const words = askNorm_(q).split(' ').filter(w => w.length > 1);
+  const idx = hadithIndex_();
+  const hits = idx.map((x, i) => {
+    const t = askNorm_(x.h);
+    return { i, x, s: words.filter(w => t.indexOf(w) !== -1).length };
+  }).filter(o => o.s >= Math.max(1, Math.ceil(words.length * 0.6))).sort((a, b) => b.s - a.s).slice(0, 8);
+  if (!hits.length) return askSend_(chat, 'لم أجد حديثًا فيه «' + q + '» في أحاديث الكتاب.');
+  askApi_('sendMessage', { chat_id: chat, text: '📜 أحاديث فيها «' + q + '»:',
+    reply_markup: { inline_keyboard: hits.map(o => [{ text: '«' + o.x.h.slice(0, 55) + (o.x.h.length > 55 ? '…' : '') + '»', callback_data: 'hi:' + o.i }]) } });
 }
 
 /* ================== صفحة «اسأل السلسبيل» العامة ================== */
