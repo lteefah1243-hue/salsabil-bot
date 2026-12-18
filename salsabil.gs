@@ -1,0 +1,1288 @@
+const SHEET_ID = '1ciukcs7808TMXknHsHebRJ9rReyZb7gTvs5iG-PGBiM';
+const CHANNEL = '@salsabil_fawaid';
+const ADMIN_CHAT = '5403719';
+const FIRST_ROW = 5;
+const DEFAULT_KITAB = 'كتاب الطهارة';
+
+function setup() {
+  ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('postBatch').timeBased().everyDays(1).atHour(6).nearMinute(45).create();
+  ScriptApp.newTrigger('postBatch').timeBased().everyDays(1).atHour(18).nearMinute(30).create();
+  sendTelegram_(ADMIN_CHAT, '✅ تم ضبط نشر فوائد السلسبيل (كل المجلدات): دفعة صباحية ودفعة مسائية يوميًّا.', 'plain');
+}
+
+function testAdmin() {
+  sendTelegram_(ADMIN_CHAT, 'تجربة: البوت متصل بنجاح ✅', 'plain');
+}
+
+/* الإعدادات من ورقة site: B1 = عدد الفوائد في الدفعة، B2 = تشغيل / إيقاف */
+function settings_() {
+  try {
+    const v = SpreadsheetApp.openById(SHEET_ID).getSheetByName('site').getRange('B1:B3').getValues();
+    const n = Number(v[0][0]);
+    return { batch: n >= 1 && n <= 30 ? n : 5, paused: String(v[1][0]).trim() === 'إيقاف',
+             seasonOff: String(v[2][0]).trim() === 'إيقاف' };
+  } catch (e) {
+    return { batch: 5, paused: false, seasonOff: false };
+  }
+}
+
+function sheet_() {
+  return SpreadsheetApp.openById(SHEET_ID).getSheets()[0];
+}
+
+function postBatch() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) return;
+  try {
+    const conf = settings_();
+    if (conf.paused) return;
+    const BATCH = conf.batch;
+    const sh = sheet_();
+    const last = sh.getLastRow();
+    const data = sh.getRange(1, 1, last, 5).getValues(); // A..E
+    const cell = r => data[r - 1];
+    const kitabOf = r => (r <= last && String(cell(r)[4] || '').trim()) || DEFAULT_KITAB;
+
+    const rows = [];
+    for (let r = FIRST_ROW; r <= last && rows.length < BATCH; r++) {
+      const [a, b, c] = cell(r);
+      if (String(a).trim() !== '' && String(c).trim() === '') rows.push(r);
+    }
+    if (rows.length === 0) {
+      sendTelegram_(ADMIN_CHAT, 'تنبيه: انتهت فوائد السلسبيل المحمّلة في الجدول؛ لا يوجد ما يُنشر.', 'plain');
+      seasonDaily_(conf);
+      return;
+    }
+
+    for (const r of rows) {
+      const text = String(cell(r)[1] || '').trim();
+      if (!text) {
+        sendTelegram_(ADMIN_CHAT, 'تنبيه: فائدة السلسبيل (صف ' + r + ') نصها فارغ في الجدول.', 'plain');
+        return;
+      }
+      const bab = babName_(text);
+      const kitab = kitabOf(r);
+      const msg = '🌿 فائدة اليوم (' + arabicDigits_(r - 2) + ') من «السلسبيل في شرح الدليل» — ' + kitab + '\n'
+                + text + '\n\n' + hashtag_(bab);
+      const id = sendTelegram_(CHANNEL, msg, 'plain');
+      sh.getRange(r, 3).setValue(id);
+      data[r - 1][2] = id;
+      SpreadsheetApp.flush();
+
+      const hasNext = r < last && String(cell(r + 1)[1] || '').trim() !== '';
+      const nextText = hasNext ? String(cell(r + 1)[1]).trim() : '';
+      const babDone = !hasNext || babName_(nextText) !== bab || kitabOf(r + 1) !== kitab;
+      if (babDone) {
+        const idxId = postBabIndex_(data, r, bab, kitab, kitabOf);
+        sh.getRange(r, 4).setValue(idxId);
+        data[r - 1][3] = idxId;
+        sendTelegram_(ADMIN_CHAT, 'نُشر فهرس باب ' + bab + ' في القناة؛ ثبّته إن أحببت: https://t.me/salsabil_fawaid/' + idxId, 'plain');
+      }
+      if (hasNext && kitabOf(r + 1) !== kitab) {
+        const kId = postKitabIndex_(data, r, kitab, kitabOf);
+        sendTelegram_(ADMIN_CHAT, 'نُشر فهرس ' + kitab + ' في القناة: https://t.me/salsabil_fawaid/' + kId, 'plain');
+      }
+      if (!hasNext) {
+        sendTelegram_(ADMIN_CHAT, 'تنبيه: نُشرت آخر فائدة محمّلة في الجدول (صف ' + r + '). حمّل المجلد التالي.', 'plain');
+      }
+    }
+    seasonDaily_(conf);
+  } catch (e) {
+    try { sendTelegram_(ADMIN_CHAT, 'تنبيه: تعذّر نشر دفعة السلسبيل: ' + e.message, 'plain'); } catch (_) {}
+    throw e;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function postBabIndex_(data, lastRow, bab, kitab, kitabOf) {
+  // يبدأ من آخر صف ويرجع ما دام الباب نفسه
+  let start = lastRow;
+  while (start - 1 >= 2) {
+    const t = String(data[start - 2][1] || '').trim();
+    if (!t || babName_(t) !== bab || kitabOf(start - 1) !== kitab) break;
+    start--;
+  }
+  const items = [];
+  for (let r = start; r <= lastRow; r++) {
+    const [a, b, c] = data[r - 1];
+    if (String(c).trim() === 'مستبعد') continue;
+    items.push({ title: titleOf_(String(b)), id: String(c).trim() });
+  }
+  const head = '🗂 <b>فهرس باب «' + esc_(bab) + '»</b>\n' + esc_(kitab) + ' — «السلسبيل في شرح الدليل»\n\n';
+  const foot = '\nاضغط على المسألة لتنتقل إلى فائدتها.\n#فهرس ' + hashtag_(bab);
+  const lines = items.map((it, i) => arabicDigits_(i + 1) + '. ' +
+    (/^\d+$/.test(it.id)
+      ? '<a href="https://t.me/salsabil_fawaid/' + it.id + '">' + esc_(it.title) + '</a>'
+      : esc_(it.title)));
+  return sendChunks_(head, lines, foot, '🗂 <b>تابع فهرس باب «' + esc_(bab) + '»</b>\n\n');
+}
+
+function postKitabIndex_(data, lastRow, kitab, kitabOf) {
+  const babs = [];
+  for (let r = 2; r <= lastRow; r++) {
+    if (kitabOf(r) !== kitab) continue;
+    const t = String(data[r - 1][1] || '').trim();
+    const d = String(data[r - 1][3] || '').trim();
+    if (t && /^\d+$/.test(d)) babs.push({ name: babName_(t), id: d });
+  }
+  const head = '📚 <b>فهرس ' + esc_(kitab) + '</b>\n«السلسبيل في شرح الدليل»\n\n';
+  const foot = '\nاضغط على الباب لتنتقل إلى فهرسه.\n#فهرس_' + kitab.replace(/\s+/g, '_');
+  const lines = babs.map((b, i) => arabicDigits_(i + 1) + '. <a href="https://t.me/salsabil_fawaid/' + b.id + '">' + esc_(b.name) + '</a>');
+  return sendChunks_(head, lines, foot, '📚 <b>تابع فهرس ' + esc_(kitab) + '</b>\n\n');
+}
+
+function sendChunks_(head, lines, foot, contHead) {
+  const msgs = [];
+  let cur = head;
+  for (const l of lines) {
+    if ((cur + l + '\n' + foot).length > 3800) { msgs.push(cur); cur = contHead; }
+    cur += l + '\n';
+  }
+  msgs.push(cur + foot);
+  let first = null;
+  for (const m of msgs) {
+    const id = sendTelegram_(CHANNEL, m, 'html');
+    if (first === null) first = id;
+  }
+  return first;
+}
+
+function sendTelegram_(chat, text, mode) {
+  const token = PropertiesService.getScriptProperties().getProperty('BOT_TOKEN');
+  if (!token) throw new Error('لم يُضبط BOT_TOKEN في خصائص النص البرمجي');
+  const payload = { chat_id: chat, text: text, disable_web_page_preview: true };
+  if (mode === 'html') payload.parse_mode = 'HTML';
+  const res = UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/sendMessage', {
+    method: 'post', contentType: 'application/json',
+    payload: JSON.stringify(payload), muteHttpExceptions: true
+  });
+  const j = JSON.parse(res.getContentText());
+  if (!j.ok) throw new Error('Telegram: ' + j.description);
+  return j.result.message_id;
+}
+
+function babName_(text) {
+  return text.split('\n')[0].replace(/^📚\s*/, '').trim();
+}
+function titleOf_(text) {
+  const l = text.split('\n').find(x => x.trim().startsWith('✦'));
+  return l ? l.trim().replace(/^✦\s*/, '') : babName_(text);
+}
+function hashtag_(name) {
+  return '#' + name.replace(/\s+/g, '_').replace(/[^\p{L}\p{N}_]/gu, '');
+}
+function arabicDigits_(n) {
+  return String(n).replace(/\d/g, d => '٠١٢٣٤٥٦٧٨٩'[d]);
+}
+function esc_(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+/* ================== بوت «اسأل السلسبيل» — الإصدار الثاني ==================
+ * يُلصق في آخر الكود الموجود (لا تحذف كود النشر اليومي).
+ * الخصائص المطلوبة: ASK_TOKEN (رمز البوت)، WEBAPP_URL (رابط تطبيق الويب).
+ */
+
+const ASK_MAX_RESULTS = 6;
+const ASK_PAGE = 8;
+const ASK_LOG_SHEET = 'سجل البوت';
+const ASK_BTN = { ai: '🤖 اسأل بسؤالك', season: '🗓️ مسائل الموسم', idx: '📚 الفهرس', rnd: '🎲 فائدة عشوائية', quiz: '🧠 اختبرني', help: 'ℹ️ طريقة الاستعمال' };
+const ASK_STOP = new Set(('ما ماذا هل حكم في من على عن الى إلى او أو و ثم اذا إذا ان أن إن هو هي هذا هذه ذلك تلك التي الذي ' +
+  'كيف متى لماذا لم لا يجوز يجب يصح مع بعد قبل عند كل بين اريد أريد ابي ابغى غير سؤال مسألة مساله السلام عليكم شيخ يا').split(' ').map(w => askNorm_(w)));
+
+/* ---------- استقبال رسائل تلجرام ---------- */
+function doPost(e) {
+  try {
+    const u = JSON.parse(e.postData.contents);
+    const cache = CacheService.getScriptCache();
+    const key = 'u' + u.update_id;
+    if (cache.get(key)) return;          // منع التكرار
+    cache.put(key, '1', 21600);
+    if (u.message && u.message.text) askHandleText_(u.message);
+    else if (u.callback_query) askHandleCallback_(u.callback_query);
+    else if (u.inline_query) askHandleInline_(u.inline_query);
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+/* ---------- الرسائل النصية ---------- */
+function askHandleText_(m) {
+  const chat = m.chat.id;
+  const q = String(m.text).trim();
+  if (q === '/start' || q === '/help' || q === ASK_BTN.help) return askWelcome_(chat);
+  if (q === '/index' || q === ASK_BTN.idx) return askShowKitabs_(chat);
+  if (q === '/random' || q === ASK_BTN.rnd) {
+    const d = askData_();
+    return askSendFaida_(chat, d[Math.floor(Math.random() * d.length)]);
+  }
+  if (q === '/quiz' || q === ASK_BTN.quiz) return askQuiz_(chat);
+  if (q === '/season' || q === ASK_BTN.season) return askSeason_(chat, null, 0);
+  if (q === '/stats' && String(chat) === ADMIN_CHAT) return askStats_(chat);
+  if (q === '/ask' || q === ASK_BTN.ai) {
+    return askSend_(chat, '🤖 اكتب سؤالك كاملًا كما تسأل الشيخ، مثل:\n\n«ولدتُ ولادة قيصرية، ونزلت علامة الطهر بعد الأربعين بثلاثة أيام فاغتسلت، ثم رجع الدم. هل هو استحاضة أو نفاس؟»\n\nوأبحث لك في «السلسبيل في شرح الدليل» وأجيبك منه.');
+  }
+  // تحية أو شكر: رد لطيف بدل البحث في الكتاب
+  const small = askSmallTalk_(q);
+  if (small) return askSend_(chat, small);
+  // فائدة أُعيد توجيهها من القناة: تُعرف المسألة ويُعرض زر الصورة
+  if (askFromChannel_(m, q)) return;
+  if (askIsQuestion_(q) && PropertiesService.getScriptProperties().getProperty('GEMINI_KEY')) {
+    return askAI_(m, q);
+  }
+
+  const data = askData_();
+  const res = askSearch_(data, q);
+  askLog_(m, q, res.length ? res[0].item.title : '');
+  if (res.length === 0) {
+    askSend_(chat, 'لم أجد مسألة تطابق «' + q + '».\nجرّب كلمة أخرى أو أقصر، أو تصفّح ' + ASK_BTN.idx + '.');
+    return;
+  }
+  // كلمة واحدة لا توجد في عنوان مسألة ولا في بابها: تُعرض المسائل التي ذُكرت فيها بدل اختيار واحدة قد لا تكون المقصودة
+  if (askNorm_(q).split(' ').filter(w => w.length > 1 && !ASK_STOP.has(w)).length === 1 && res[0].s < 14) {
+    const kb = res.map(x => [{ text: '✦ ' + x.item.title.slice(0, 60), callback_data: 'r:' + x.item.row }]);
+    return askApi_('sendMessage', { chat_id: chat, text: 'لم أجد مسألة عنوانها «' + q + '»، لكن الكلمة وردت في هذه المسائل:', reply_markup: { inline_keyboard: kb } });
+  }
+  askSendFaida_(chat, res[0].item);
+  if (res.length > 1) {
+    const kb = res.slice(1).map(x => [{ text: '✦ ' + x.item.title.slice(0, 60), callback_data: 'r:' + x.item.row }]);
+    askApi_('sendMessage', { chat_id: chat, text: '🔎 مسائل أخرى قريبة من سؤالك:', reply_markup: { inline_keyboard: kb } });
+  }
+}
+
+function askSmallTalk_(q) {
+  const n = askNorm_(q);
+  if (n.split(' ').length > 8) return '';
+  const rest = n.replace(/السلام عليكم|سلام عليكم|ورحمه الله|وبركاته|جزاك الله|جزاكم الله|الله يجزاك|بارك الله|يعطيك العافيه|ما قصرت|صباح الخير|مساء الخير|شكرا|جزيلا|مشكور|احسنت|خيرا|خير|فيك|فيكم|لك|شيخ|مرحبا|اهلا|هلا|يا|و/g, ' ');
+  if (rest.split(' ').some(w => w.length >= 3)) return '';      // فيها سؤال مع التحية: يُجاب السؤال
+  if (/^(السلام عليكم|سلام عليكم)/.test(n)) return 'وعليكم السلام ورحمة الله وبركاته 🌿\nاكتب مسألتك أو سؤالك متى شئت.';
+  if (/^(شكرا|مشكور|جزاك الله|جزاكم الله|الله يجزاك|بارك الله|يعطيك العافيه|احسنت|ما قصرت)/.test(n)) return 'وإياك، بارك الله فيك 🌿\nلا تنسَ مؤلف الكتاب من دعائك.';
+  if (/^(مرحبا|اهلا|هلا|صباح الخير|مساء الخير)$/.test(n)) return 'أهلًا بك 🌿\nاكتب موضوع المسألة بكلمات قليلة، أو سؤالك كاملًا.';
+  return '';
+}
+
+function askFromChannel_(m, q) {
+  const fo = m.forward_origin || {};
+  const ch = (fo.type === 'channel' && fo.chat && fo.chat.username) || (m.forward_from_chat && m.forward_from_chat.username) || '';
+  if (ch.toLowerCase() !== CHANNEL.replace('@', '').toLowerCase() && !q.startsWith('🌿 فائدة اليوم')) return false;
+  const d = askData_();
+  const id = String(fo.message_id || m.forward_from_message_id || '');
+  let it = id ? d.find(x => x.msg === id) : null;
+  if (!it) {
+    const tl = (q.split('\n').find(l => l.trim().startsWith('✦')) || '').replace(/^\s*✦\s*/, '').trim();
+    it = tl ? d.find(x => x.title === tl) : null;
+  }
+  if (!it) return false;
+  askApi_('sendMessage', { chat_id: m.chat.id, text: '✦ ' + it.title + '\n' + it.kitab + ' — ' + it.bab + '\n\nاضغط الزر لتصلك صورة المسألة لحالات الواتساب:',
+    reply_markup: { inline_keyboard: [[{ text: '🖼️ صورة للحالات', callback_data: 'c:' + it.row }]] } });
+  askLog_(m, '↪️ من القناة: ' + it.title, it.title);
+  return true;
+}
+
+function askWelcome_(chat) {
+  askApi_('sendMessage', {
+    chat_id: chat,
+    text: '🌿 أهلًا بك في «اسأل السلسبيل»\n\n' +
+      'اكتب موضوع المسألة بكلمات قليلة، وأرسل لك ما في «السلسبيل في شرح الدليل»: الأقوال وأدلتها والترجيح وموضعه من الكتاب.\n\n' +
+      'أمثلة: المسح على الجوارب • نواقض الوضوء • صلاة المسافر • زكاة الحلي\n\n' +
+      ASK_BTN.ai + ': اكتب سؤالك كاملًا بحالتك وتفاصيلها، فأجيبك من الكتاب\n' +
+      ASK_BTN.season + ': مسائل الموسم الحالي (الشتاء، رمضان، الحج…)\n' +
+      ASK_BTN.idx + ': تصفح الكتب والأبواب\n' +
+      '🖼️ تحت كل مسألة زر يصنع منها صورة جميلة لحالات الواتساب\n' +
+      '📄 ملف PDF منسّق للمسألة أو الباب أو الكتاب (من الفهرس)\n' +
+      ASK_BTN.quiz + ': سؤال اختبار من مسائل الكتاب\n' +
+      ASK_BTN.rnd + ': فائدة مختارة\n\n' +
+      '💡 تستطيع البحث من أي محادثة: اكتب معرّف البوت ثم المسألة، وأرسل الفائدة لمن تشاء.\n\n' +
+      'قناة الفوائد اليومية: @salsabil_fawaid',
+    reply_markup: { keyboard: [[{ text: ASK_BTN.ai }], [{ text: ASK_BTN.season }, { text: ASK_BTN.idx }], [{ text: ASK_BTN.quiz }, { text: ASK_BTN.rnd }], [{ text: ASK_BTN.help }]],
+                    resize_keyboard: true, is_persistent: true }
+  });
+}
+
+/* ---------- الأزرار ---------- */
+function askHandleCallback_(cq) {
+  askApi_('answerCallbackQuery', { callback_query_id: cq.id });
+  const chat = cq.message.chat.id, mid = cq.message.message_id;
+  const p = String(cq.data || '').split(':');
+  if (p[0] === 'r') {
+    const r = askData_().find(x => x.row === +p[1]);
+    if (r) askSendFaida_(chat, r);
+  } else if (p[0] === 'K') askShowKitabs_(chat, mid);
+  else if (p[0] === 'k') askShowBabs_(chat, mid, +p[1]);
+  else if (p[0] === 'b') askShowMasail_(chat, mid, +p[1], +p[2], +(p[3] || 0));
+  else if (p[0] === 'q') askQuiz_(chat);
+  else if (p[0] === 'c') askCard_(chat, +p[1]);
+  else if (p[0] === 's') askSeason_(chat, mid, +(p[1] || 0));
+  else if (p[0] === 'pm' || p[0] === 'pb' || p[0] === 'pk') askPdf_(chat, p);
+}
+
+/* ---------- الفهرس: كتاب ← باب ← مسألة ---------- */
+function askTree_() {
+  const tree = [];
+  for (const it of askData_()) {
+    let k = tree[tree.length - 1];
+    if (!k || k.name !== it.kitab) { k = { name: it.kitab, babs: [] }; tree.push(k); }
+    let b = k.babs[k.babs.length - 1];
+    if (!b || b.name !== it.bab) { b = { name: it.bab, items: [] }; k.babs.push(b); }
+    b.items.push(it);
+  }
+  return tree;
+}
+
+function askMenu_(chat, mid, text, kb) {
+  const p = { chat_id: chat, text: text, reply_markup: { inline_keyboard: kb } };
+  if (mid) { p.message_id = mid; const r = askApi_('editMessageText', p); if (r.ok) return; delete p.message_id; }
+  askApi_('sendMessage', p);
+}
+
+function askShowKitabs_(chat, mid) {
+  const kb = askTree_().map((k, i) => [{ text: '📗 ' + k.name + ' (' + askAr_(k.babs.reduce((s, b) => s + b.items.length, 0)) + ')', callback_data: 'k:' + i }]);
+  askMenu_(chat, mid, '📚 فهرس «السلسبيل في شرح الدليل»\nاختر الكتاب:', kb);
+}
+
+function askShowBabs_(chat, mid, ki) {
+  const k = askTree_()[ki]; if (!k) return;
+  const kb = k.babs.map((b, i) => [{ text: '📚 ' + b.name.slice(0, 55) + ' (' + askAr_(b.items.length) + ')', callback_data: 'b:' + ki + ':' + i + ':0' }]);
+  kb.push([{ text: '📄 ملف PDF لـ' + k.name, callback_data: 'pk:' + ki }]);
+  kb.push([{ text: '↩️ الكتب', callback_data: 'K' }]);
+  askMenu_(chat, mid, '📗 ' + k.name + '\nاختر الباب:', kb);
+}
+
+function askShowMasail_(chat, mid, ki, bi, pg) {
+  const k = askTree_()[ki]; if (!k) return;
+  const b = k.babs[bi]; if (!b) return;
+  const pages = Math.ceil(b.items.length / ASK_PAGE);
+  const kb = b.items.slice(pg * ASK_PAGE, pg * ASK_PAGE + ASK_PAGE)
+    .map(it => [{ text: '✦ ' + it.title.slice(0, 60), callback_data: 'r:' + it.row }]);
+  const nav = [];
+  if (pg > 0) nav.push({ text: '→ السابق', callback_data: 'b:' + ki + ':' + bi + ':' + (pg - 1) });
+  if (pg < pages - 1) nav.push({ text: 'التالي ←', callback_data: 'b:' + ki + ':' + bi + ':' + (pg + 1) });
+  if (nav.length) kb.push(nav);
+  kb.push([{ text: '📄 ملف PDF لهذا الباب', callback_data: 'pb:' + ki + ':' + bi }]);
+  kb.push([{ text: '↩️ أبواب ' + k.name, callback_data: 'k:' + ki }]);
+  askMenu_(chat, mid, '📚 ' + b.name + '\n' + k.name + (pages > 1 ? ' — صفحة ' + askAr_(pg + 1) + ' من ' + askAr_(pages) : '') + '\nاختر المسألة:', kb);
+}
+
+/* ---------- اختبرني ---------- */
+const ASK_ORD = { 'الأول': 0, 'الثاني': 1, 'الثالث': 2, 'الرابع': 3, 'الخامس': 4 };
+
+function askQuiz_(chat, tries) {
+  tries = tries || 0;
+  const pool = askData_().map(askQuizOf_).filter(Boolean);
+  if (!pool.length) return askSend_(chat, 'لا توجد أسئلة الآن.');
+  const z = pool[Math.floor(Math.random() * pool.length)];
+  const r = askApi_('sendPoll', {
+    chat_id: chat, type: 'quiz', is_anonymous: false,
+    question: ('❓ ما الراجح عند المؤلف في: ' + z.title).slice(0, 300),
+    options: z.options.map(o => ({ text: o })),
+    correct_option_id: z.correct,
+    explanation: ('📖 ' + z.kitab + ' — ' + z.page).slice(0, 200)
+  });
+  if (!r.ok) return tries < 3 ? askQuiz_(chat, tries + 1) : askSend_(chat, 'تعذّر إنشاء السؤال، حاول مرة أخرى.');
+  askApi_('sendMessage', { chat_id: chat, text: 'بعد أن تجيب:', reply_markup: { inline_keyboard: [
+    [{ text: '📖 المسألة كاملة بأدلتها', callback_data: 'r:' + z.row }],
+    [{ text: '🧠 سؤال آخر', callback_data: 'q' }]] } });
+}
+
+function askQuizOf_(it) {
+  const lines = it.text.split('\n');
+  const qs = lines.filter(l => l.startsWith('🔹 القول'));
+  const rl = lines.find(l => l.startsWith('⚖️ الترجيح: القول'));
+  if (qs.length < 2 || qs.length > 10 || !rl) return null;
+  const m = rl.match(/القول (الأول|الثاني|الثالث|الرابع|الخامس)/);
+  if (!m || !(m[1] in ASK_ORD) || ASK_ORD[m[1]] >= qs.length) return null;
+  const options = qs.map(l => {
+    let t = l.replace(/^🔹 القول [^:]+:\s*/, '');
+    t = t.split(/[.؛]/)[0].replace(/\([٠-٩]+\)/g, '').trim();
+    return t.length > 100 ? t.slice(0, 97) + '…' : t;
+  });
+  if (options.some(o => o.length < 2) || new Set(options).size !== options.length) return null;
+  const pg = (lines.find(l => l.startsWith('📖')) || '').replace('📖 ', '');
+  return { row: it.row, title: it.title, kitab: it.kitab, page: pg, options, correct: ASK_ORD[m[1]] };
+}
+
+/* ---------- البحث من أي محادثة (inline) ---------- */
+function askHandleInline_(iq) {
+  const q = String(iq.query || '').trim();
+  const res = q.length < 2 ? [] : askSearch_(askData_(), q).slice(0, 5);
+  const results = res.map(x => {
+    const lines = x.item.text.split('\n');
+    const rl = lines.find(l => l.startsWith('⚖️')) || lines[4] || '';
+    return { type: 'article', id: String(x.item.row), title: x.item.title.slice(0, 100),
+             description: (x.item.kitab + ' — ' + rl.replace('⚖️ ', '')).slice(0, 200),
+             input_message_content: { message_text: askFaidaText_(x.item).slice(0, 4096), disable_web_page_preview: true } };
+  });
+  askApi_('answerInlineQuery', { inline_query_id: iq.id, results: results, cache_time: 300 });
+}
+
+/* ---------- عرض الفائدة ---------- */
+function askFaidaText_(r) {
+  let t = '📗 ' + r.kitab + '\n' + r.text;
+  if (/^\d+$/.test(r.msg)) t += '\n\n🔗 في القناة: https://t.me/salsabil_fawaid/' + r.msg;
+  const bn = askBotName_();
+  return t + (bn ? '\n\n🤖 اسأل السلسبيل: @' + bn : '');
+}
+function askSendFaida_(chat, r) {
+  askApi_('sendMessage', { chat_id: chat, text: askFaidaText_(r).slice(0, 4096), disable_web_page_preview: true,
+    reply_markup: { inline_keyboard: [[{ text: '🖼️ صورة للحالات', callback_data: 'c:' + r.row }, { text: '📄 PDF', callback_data: 'pm:' + r.row }]] } });
+}
+
+function askBotName_() {
+  const c = CacheService.getScriptCache();
+  let n = c.get('botname');
+  if (!n) { const r = askApi_('getMe', {}); n = r.ok ? r.result.username : ''; if (n) c.put('botname', n, 21600); }
+  return n;
+}
+
+/* ---------- البيانات ---------- */
+function askData_() {
+  const sh = SpreadsheetApp.openById(SHEET_ID).getSheets()[0];
+  const last = sh.getLastRow();
+  const v = sh.getRange(1, 1, last, 5).getValues();
+  const out = [];
+  for (let i = 1; i < v.length; i++) {
+    const text = String(v[i][1] || '').trim();
+    const c = String(v[i][2] || '').trim();
+    if (!text || c === 'مستبعد') continue;
+    const lines = text.split('\n');
+    const bab = lines[0].replace(/^📚\s*/, '').trim();
+    const tl = lines.find(x => x.trim().startsWith('✦'));
+    const title = tl ? tl.trim().replace(/^✦\s*/, '') : bab;
+    out.push({ row: i + 1, text, msg: c, kitab: String(v[i][4] || '').trim() || DEFAULT_KITAB, bab, title });
+  }
+  return out;
+}
+
+/* ---------- البحث ---------- */
+function askSearch_(data, q) {
+  const words = askNorm_(q).split(' ').filter(w => w.length > 1 && !ASK_STOP.has(w));
+  if (words.length === 0) return [];
+  const stems = words.map(askStem_);
+  const phrase = askNorm_(q).replace(/^(ما|هل|ماذا|كيف) /, '');
+  const scored = [];
+  for (const it of data) {
+    const nTitle = askNorm_(it.title), nBab = askNorm_(it.bab), nBody = askNorm_(it.text);
+    let aTitle = null, aBody = null;
+    let s = 0, hit = 0;
+    for (const w of stems) {
+      let h = 0;
+      if (nTitle.includes(w)) { s += 10; h = 1; }
+      if (nBab.includes(w)) { s += 3; h = 1; }
+      const n = askCount_(nBody, w);
+      if (n) { s += Math.min(n, 6); h = 1; }
+      if (!h && w.length >= 4) {               // جمع التكسير: الجوارب ← جورب
+        const a = w.replace(/ا/g, '');
+        if (a.length >= 3) {
+          if (aTitle === null) { aTitle = nTitle.replace(/ا/g, ''); aBody = nBody.replace(/ا/g, ''); }
+          if (aTitle.includes(a)) { s += 7; h = 1; }
+          const m = askCount_(aBody, a);
+          if (m) { s += Math.min(m, 4); h = 1; }
+        }
+      }
+      hit += h;
+    }
+    if (!hit) continue;
+    s += hit * hit * 4;
+    if (phrase.length > 3 && nTitle.includes(phrase)) s += 30;
+    scored.push({ item: it, s, hit });
+  }
+  const need = Math.max(1, Math.ceil(stems.length * 0.6));
+  return scored.filter(x => x.hit >= need).sort((a, b) => b.s - a.s).slice(0, ASK_MAX_RESULTS);
+}
+
+function askCount_(hay, w) {
+  let n = 0, i = 0;
+  while ((i = hay.indexOf(w, i)) !== -1) { n++; i += w.length; }
+  return n;
+}
+
+function askNorm_(s) {
+  return String(s)
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[إأآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').replace(/ؤ/g, 'و').replace(/ئ/g, 'ي')
+    .replace(/[^\u0621-\u064A0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+}
+
+function askStem_(w) {
+  let x = w;
+  if (x.length > 4 && x.startsWith('وال')) x = x.slice(3);
+  else if (x.length > 3 && (x.startsWith('ال') || x.startsWith('بال') || x.startsWith('لل'))) x = x.replace(/^(بال|لل|ال)/, '');
+  if (x.length > 4) x = x.replace(/(ات|ين|ون|ها|هم)$/, '');
+  if (x.length > 3) x = x.replace(/ه$/, '');
+  return x;
+}
+
+function askAr_(n) { return String(n).replace(/\d/g, d => '٠١٢٣٤٥٦٧٨٩'[d]); }
+
+/* ---------- سجل الأسئلة والإحصاء ---------- */
+function askLogSheet_() {
+  const ss = SpreadsheetApp.openById(SHEET_ID);
+  let sh = ss.getSheetByName(ASK_LOG_SHEET);
+  if (!sh) {
+    sh = ss.insertSheet(ASK_LOG_SHEET);
+    sh.appendRow(['التاريخ', 'المستخدم', 'الاسم', 'السؤال', 'أول نتيجة']);
+    sh.setRightToLeft(true);
+  }
+  return sh;
+}
+
+function askLog_(m, q, top) {
+  try {
+    const name = [m.from.first_name, m.from.last_name].filter(Boolean).join(' ');
+    askLogSheet_().appendRow([new Date(), String(m.from.id), name, q, top || '— لم يُعثر على نتيجة']);
+  } catch (e) { console.error(e); }
+}
+
+function askStats_(chat) {
+  const v = askLogSheet_().getDataRange().getValues().slice(1);
+  const today = Utilities.formatDate(new Date(), 'Asia/Riyadh', 'yyyy-MM-dd');
+  const isToday = r => { try { return Utilities.formatDate(new Date(r[0]), 'Asia/Riyadh', 'yyyy-MM-dd') === today; } catch (e) { return false; } };
+  const users = new Set(v.map(r => r[1]));
+  const cnt = {};
+  v.forEach(r => { const k = String(r[3]).trim(); cnt[k] = (cnt[k] || 0) + 1; });
+  const top = Object.entries(cnt).sort((a, b) => b[1] - a[1]).slice(0, 10);
+  const miss = v.filter(r => String(r[4]).startsWith('—')).slice(-10).map(r => '• ' + r[3]);
+  askSend_(chat, '📊 إحصاء «اسأل السلسبيل»\n\n' +
+    'الأسئلة كلها: ' + askAr_(v.length) + '\nأسئلة اليوم: ' + askAr_(v.filter(isToday).length) +
+    '\nعدد السائلين: ' + askAr_(users.size) + '\n\n🔝 أكثر ما يُسأل عنه:\n' +
+    (top.map(([k, n]) => '• ' + k + ' (' + askAr_(n) + ')').join('\n') || 'لا يوجد') +
+    '\n\n❔ آخر أسئلة لم تُعرف إجابتها:\n' + (miss.join('\n') || 'لا يوجد'));
+}
+
+/* ---------- تلجرام ---------- */
+function askSend_(chat, text) {
+  return askApi_('sendMessage', { chat_id: chat, text: text, disable_web_page_preview: true });
+}
+function askApi_(method, payload) {
+  const token = PropertiesService.getScriptProperties().getProperty('ASK_TOKEN');
+  if (!token) throw new Error('لم يُضبط ASK_TOKEN');
+  const res = UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/' + method, {
+    method: 'post', contentType: 'application/json', payload: JSON.stringify(payload), muteHttpExceptions: true
+  });
+  return JSON.parse(res.getContentText());
+}
+
+/* ---------- يُشغَّل مرة واحدة بعد النشر ---------- */
+function askSetWebhook() {
+  const url = PropertiesService.getScriptProperties().getProperty('WEBAPP_URL');
+  if (!url) throw new Error('ضع رابط تطبيق الويب في خاصية WEBAPP_URL');
+  const r = askApi_('setWebhook', { url: url, drop_pending_updates: true,
+                                    allowed_updates: ['message', 'callback_query', 'inline_query'] });
+  askApi_('setMyCommands', { commands: [
+    { command: 'start', description: 'طريقة الاستعمال' },
+    { command: 'ask', description: 'اسأل بسؤالك كاملًا' },
+    { command: 'season', description: 'مسائل الموسم' },
+    { command: 'index', description: 'فهرس الكتب والأبواب' },
+    { command: 'quiz', description: 'اختبرني' },
+    { command: 'random', description: 'فائدة عشوائية' }
+  ] });
+  askApi_('setMyDescription', { description: 'ابحث في مسائل «السلسبيل في شرح الدليل»: الأقوال وأدلتها والترجيح، وتصفح الفهرس، واختبر نفسك.' });
+  askLogSheet_();
+  sendTelegram_(ADMIN_CHAT, r.ok ? '✅ بوت «اسأل السلسبيل» يعمل الآن. أرسل له /stats لترى الإحصاء.' : '❌ تعذّر ربط البوت: ' + r.description, 'plain');
+}
+
+/* تجربة من المحرر دون تلجرام */
+function askTest() {
+  const d = askData_();
+  console.log(askSearch_(d, 'المسح على الجوارب').map(x => x.s + ' | ' + x.item.title).join('\n'));
+  console.log(JSON.stringify(askQuizOf_(d.find(x => askQuizOf_(x)))));
+}
+
+/* ================== الإجابة الذكية من الكتاب (Gemini) ================== */
+const AI_LIMIT = 15;            // عدد الأسئلة الذكية لكل مستخدم في كل ٦ ساعات
+const AI_MAX_SOURCES = 6;
+
+function askIsQuestion_(q) {
+  const words = q.split(/\s+/).filter(Boolean).length;
+  return /[؟?]/.test(q) || words >= 7;
+}
+
+function askAI_(m, q) {
+  const chat = m.chat.id;
+  const uid = String(m.from.id);
+  if (uid !== ADMIN_CHAT) {
+    const c = CacheService.getScriptCache(), k = 'ai' + uid;
+    const n = Number(c.get(k) || 0);
+    if (n >= AI_LIMIT) return askSend_(chat, 'وصلتَ إلى حد الأسئلة المسموح الآن، حاول بعد ساعات. وتستطيع البحث بكلمات قصيرة متى شئت.');
+    c.put(k, String(n + 1), 21600);
+  }
+  askApi_('sendChatAction', { chat_id: chat, action: 'typing' });
+  askSend_(chat, '⏳ أبحث في «السلسبيل في شرح الدليل» عن سؤالك…');
+  try {
+    const data = askData_();
+    const byRow = {};
+    data.forEach(it => { byRow[it.row] = it; });
+
+    // ١) اختيار المسائل المتعلقة بالسؤال من فهرس الكتاب
+    const index = data.map(it => it.row + ' | ' + it.kitab + ' | ' + it.bab + ' | ' + it.title).join('\n');
+    const pick = aiGemini_(
+      'هذا فهرس مسائل كتاب «السلسبيل في شرح الدليل» (رقم | الكتاب | الباب | المسألة):\n' + index +
+      '\n\nسؤال السائل:\n' + q +
+      '\n\nاختر أرقام المسائل التي يُحتاج إليها للإجابة عن السؤال، الأهم فالأهم، بحد أقصى ' + AI_MAX_SOURCES +
+      '. أجب بصيغة JSON فقط هكذا: {"rows":[12,15]}، وإن لم يكن في الفهرس ما يتعلق بالسؤال فأرجع {"rows":[]}.',
+      'أنت مساعد يبحث في فهرس كتاب فقهي حنبلي ويختار المسائل المتعلقة بسؤال السائل بدقة.', true);
+    let rows = [];
+    try { rows = JSON.parse(pick.match(/\{[\s\S]*\}/)[0]).rows || []; } catch (e) { rows = []; }
+    const src = rows.map(Number).filter(r => byRow[r]).slice(0, AI_MAX_SOURCES).map(r => byRow[r]);
+    if (!src.length) {
+      askLog_(m, q, '— لم يُعثر على نتيجة (ذكي)');
+      return askSend_(chat, 'لم أجد في «السلسبيل في شرح الدليل» ما يجيب عن هذا السؤال.\nاسأل أهل العلم، أو جرّب البحث بكلمات قصيرة، أو تصفّح ' + ASK_BTN.idx + '.');
+    }
+
+    // ٢) الإجابة من نصوص المسائل المختارة فقط
+    const texts = src.map((it, i) => '【' + (i + 1) + '】 ' + it.kitab + '\n' + it.text).join('\n\n==========\n\n');
+    const ans = aiGemini_(
+      'نصوص من كتاب «السلسبيل في شرح الدليل»:\n\n' + texts + '\n\n==========\nسؤال السائل:\n' + q,
+      [
+        'أنت تجيب عن أسئلة الناس الفقهية من كتاب «السلسبيل في شرح الدليل» وحده، وهو شرح على «دليل الطالب» في الفقه الحنبلي، على منهج أهل السنة والجماعة.',
+        'القواعد:',
+        '١- اعتمد على النصوص المعطاة فقط، ولا تضف قولًا ولا دليلًا ولا حديثًا ولا عزوًا ليس فيها.',
+        '٢- ابدأ بالجواب المباشر في سطر أو سطرين على ترجيح المؤلف.',
+        '٣- ثم اذكر ما في الكتاب: الأقوال وأصحابها وأدلتها باختصار، ثم «⚖️ ترجيح المؤلف» وسببه، وانقل عبارات المؤلف المهمة بين «».',
+        '٤- ثم «🧭 التطبيق على سؤالك»: نزّل الحكم على حال السائل. وإن لم ينص الكتاب على الصورة بعينها فقل صراحة: «هذه الصورة لم ينص عليها المؤلف، والحكم مبني على ترجيحه في…».',
+        '٥- إن ذكر الكتاب قول المذهب مخالفًا لترجيح المؤلف فاذكره في سطر.',
+        '٦- اذكر موضع كل ما نقلته من الكتاب بصيغة (📖 السلسبيل ج/ص) كما في النصوص.',
+        '٧- إن كانت النصوص لا تكفي للجواب فقل ذلك بوضوح ولا تجتهد من عندك، وانصح بسؤال أهل العلم.',
+        '٨- اكتب بالعربية الفصحى الميسرة، نصًّا عاديًّا بلا علامات تنسيق مثل ** أو #، وبلا إطالة (لا تزد على ٢٥٠ كلمة إلا لحاجة).'
+      ].join('\n'), false);
+
+    const out = '🤖 الجواب من «السلسبيل في شرح الدليل»\n\n' + ans.trim() +
+      '\n\n—\nهذا جواب آلي مستخرج من الكتاب؛ في المسائل الخاصة والدقيقة يُرجع إلى أهل العلم.';
+    aiSendLong_(chat, out);
+    const kb = src.map(it => [{ text: '📖 ' + it.title.slice(0, 55), callback_data: 'r:' + it.row }]);
+    askApi_('sendMessage', { chat_id: chat, text: 'نصوص المسائل التي اعتمد عليها الجواب:', reply_markup: { inline_keyboard: kb } });
+    askLog_(m, q, '🤖 ' + src.map(it => it.title).join(' ؛ '));
+  } catch (e) {
+    console.error(e);
+    askLog_(m, q, '— خطأ في الإجابة الذكية: ' + e.message);
+    askSend_(chat, 'تعذّرت الإجابة الذكية الآن. جرّب بعد قليل، أو ابحث بكلمات قصيرة.');
+    if (String(chat) !== ADMIN_CHAT) try { sendTelegram_(ADMIN_CHAT, 'تنبيه: خطأ في الإجابة الذكية لبوت السلسبيل: ' + e.message, 'plain'); } catch (_) {}
+  }
+}
+
+function aiSendLong_(chat, text) {
+  const parts = [];
+  let cur = '';
+  text.split('\n').forEach(l => {
+    if ((cur + l + '\n').length > 3900) { parts.push(cur); cur = ''; }
+    cur += l + '\n';
+  });
+  if (cur.trim()) parts.push(cur);
+  parts.forEach(p => askSend_(chat, p));
+}
+
+function aiGemini_(prompt, system, json) {
+  const key = PropertiesService.getScriptProperties().getProperty('GEMINI_KEY');
+  if (!key) throw new Error('لم يُضبط GEMINI_KEY');
+  const body = { contents: [{ role: 'user', parts: [{ text: prompt }] }],
+                 systemInstruction: { parts: [{ text: system }] } };
+  if (json) body.generationConfig = { responseMimeType: 'application/json' };
+  let lastErr = '';
+  // يجرّب النماذج المتاحة واحدًا بعد واحد، ويعيد المحاولة إذا كان النموذج مزدحمًا
+  for (const model of aiModels_()) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
+        method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': key },
+        payload: JSON.stringify(body), muteHttpExceptions: true
+      });
+      const code = res.getResponseCode();
+      let j = {};
+      try { j = JSON.parse(res.getContentText()); } catch (e) {}
+      if (code === 200) {
+        const parts = (((j.candidates || [])[0] || {}).content || {}).parts || [];
+        const text = parts.filter(p => !p.thought).map(p => p.text || '').join('');
+        if (text) return text;
+        lastErr = model + ': جواب فارغ';
+        break;
+      }
+      lastErr = model + ' ' + code + ': ' + ((j.error && j.error.message) || '').slice(0, 150);
+      if (code === 429 || code >= 500) { Utilities.sleep(2500 * (attempt + 1)); continue; }  // مزدحم: أعد المحاولة
+      break;                                                                                  // خطأ آخر: النموذج التالي
+    }
+  }
+  throw new Error('Gemini: ' + lastErr);
+}
+
+/* قائمة النماذج: المكتوب في خاصية GEMINI_MODEL أولًا، ثم أحدث نماذج Flash، ثم Flash-Lite احتياطًا */
+function aiModels_() {
+  const props = PropertiesService.getScriptProperties();
+  const fixed = props.getProperty('GEMINI_MODEL');
+  const c = CacheService.getScriptCache();
+  let list = null;
+  try { list = JSON.parse(c.get('gmodels') || 'null'); } catch (e) {}
+  if (!list) {
+    list = [];
+    try {
+      const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', {
+        headers: { 'x-goog-api-key': props.getProperty('GEMINI_KEY') }, muteHttpExceptions: true });
+      const names = (JSON.parse(res.getContentText()).models || [])
+        .filter(x => (x.supportedGenerationMethods || []).indexOf('generateContent') !== -1)
+        .map(x => x.name.replace('models/', ''));
+      const ver = n => n.match(/[\d.]+/)[0].split('.').map(Number);
+      const byVer = (a, b) => { const x = ver(a), y = ver(b); return (y[0] - x[0]) || ((y[1] || 0) - (x[1] || 0)); };
+      const flash = names.filter(n => /^gemini-[\d.]+-flash$/.test(n)).sort(byVer);
+      const lite = names.filter(n => /^gemini-[\d.]+-flash-lite$/.test(n)).sort(byVer);
+      list = flash.slice(0, 3).concat(lite.slice(0, 2));
+    } catch (e) { console.error(e); }
+    if (!list.length) list = ['gemini-flash-latest', 'gemini-flash-lite-latest'];
+    c.put('gmodels', JSON.stringify(list), 21600);
+  }
+  return fixed ? [fixed].concat(list.filter(m => m !== fixed)) : list;
+}
+
+/* شغّلها مرة من المحرر للتأكد أن مفتاح Gemini يعمل */
+function aiTest() {
+  console.log('النماذج: ' + aiModels_().join('، '));
+  const fake = { chat: { id: ADMIN_CHAT }, from: { id: ADMIN_CHAT, first_name: 'تجربة' } };
+  askAI_(fake, 'ولدت عملية قيصرية ونزلت علامة الطهر بعد الأربعين بثلاثة أيام فاغتسلت ثم رجع الدم، هل هو استحاضة أو نفاس؟');
+}
+
+/* ================== بطاقة المسألة المصوّرة (لحالات الواتساب) ================== */
+const CARD_VER = 'c3';
+const CARD_C = { bg: '#0f3d2e', gold: '#d4af37', cream: '#fbf7ec', ink: '#1f2a24', green: '#14573f', gray: '#5b6b62', soft: '#cfe3d8' };
+
+function askCard_(chat, row) {
+  const it = askData_().find(x => x.row === row);
+  if (!it) return;
+  askApi_('sendChatAction', { chat_id: chat, action: 'upload_photo' });
+  const props = PropertiesService.getScriptProperties();
+  const caption = '«' + it.title + '»\nمن «السلسبيل في شرح الدليل»\n🤖 اسأل السلسبيل: @' + (askBotName_() || 'salsabil_ask_bot');
+  const token = props.getProperty('ASK_TOKEN');
+  const saved = props.getProperty('img_' + CARD_VER + '_' + row);
+  try {
+    if (saved) {
+      const r0 = tgPhoto_(token, chat, saved, caption);
+      if (r0.ok) return;
+    }
+    const r = tgPhoto_(token, chat, cardMake_(it), caption);
+    if (!r.ok) throw new Error(r.description);
+    const ph = r.result.photo;
+    props.setProperty('img_' + CARD_VER + '_' + row, ph[ph.length - 1].file_id);
+  } catch (e) {
+    console.error(e);
+    askSend_(chat, 'تعذّر إنشاء الصورة الآن، حاول بعد قليل.');
+    if (String(chat) !== ADMIN_CHAT) try { sendTelegram_(ADMIN_CHAT, 'تنبيه: خطأ في صورة المسألة: ' + e.message, 'plain'); } catch (_) {}
+  }
+}
+
+function tgPhoto_(token, chat, photo, caption, markup) {
+  const payload = { chat_id: String(chat), photo: photo, caption: String(caption || '').slice(0, 1024) };
+  if (markup) payload.reply_markup = JSON.stringify(markup);
+  const res = UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/sendPhoto',
+    { method: 'post', payload: payload, muteHttpExceptions: true });
+  return JSON.parse(res.getContentText());
+}
+
+function cardClean_(s, keepRefs) {
+  s = String(s);
+  if (!keepRefs) s = s.replace(/\(\s*[٠-٩0-9]+\s*\)/g, '');
+  return s
+    .replace(/[\u{1F000}-\u{1FFFF}☀-➿⬀-⯿️‍]/gu, '')
+    .replace(/[ \t]+/g, ' ').replace(/\s+([.،؛:])/g, '$1').trim();
+}
+function cardCut_(s, n) {
+  s = cardClean_(s, true);                       // تبقى أرقام الحواشي (١) (٢) في النص
+  if (s.length <= n) return s;
+  let cut = s.slice(0, n);
+  const i = Math.max(cut.lastIndexOf('.'), cut.lastIndexOf('؛'));
+  cut = i > n * 0.6 ? cut.slice(0, i + 1) : cut.slice(0, cut.lastIndexOf(' ')) + '…';
+  const after = s.slice(cut.replace(/…$/, '').length).match(/^\s*\(\s*[٠-٩]+\s*\)/);   // لا تُفصل الحاشية عن جملتها
+  if (after && !/…$/.test(cut)) cut += after[0].trim();
+  return cut.replace(/\(\s*[٠-٩]*$/, '');
+}
+
+/* يستخرج من نص المسألة: الأقوال (مع دليل مختصر) والترجيح، أو الخلاصة إن لم يكن فيها خلاف */
+function cardParts_(it) {
+  const all = it.text.split('\n');
+  const sep = all.findIndex(l => /^ـ{3,}/.test(l.trim()));
+  const lines = (sep === -1 ? all : all.slice(0, sep)).map(l => l.replace(/\s+$/, ''));
+  const page = cardClean_((all.find(l => l.startsWith('📖')) || '').replace('📖', ''));
+  const segs = [];
+  let tarjih = null;
+  const qIdx = lines.map((l, i) => l.startsWith('🔹 القول') ? i : -1).filter(i => i >= 0);
+  if (qIdx.length) {
+    const items = qIdx.map((qi, k) => {
+      const m = lines[qi].match(/^🔹\s*(القول [^:]+):\s*(.*)$/) || [null, 'قول', lines[qi]];
+      const end = k + 1 < qIdx.length ? qIdx[k + 1] : lines.length;
+      const ev = lines.slice(qi + 1, end).find(l => /^\s*-\s+/.test(l));
+      return { label: cardClean_(m[1]) + ': ', text: m[2], ev: ev ? ev.replace(/^\s*-\s+/, '') : '' };
+    });
+    const qLen = qIdx.length > 3 ? 110 : 160;
+    const withEv = items.length <= 3 && items.reduce((s, x) => s + Math.min(x.text.length, qLen), 0) < 420;
+    items.forEach((x, i) => {
+      segs.push({ t: x.label, b: true, c: CARD_C.green });
+      segs.push({ t: cardCut_(x.text, qLen) });
+      if (withEv && x.ev) { segs.push({ t: '\nالدليل: ', b: true, c: CARD_C.gray }); segs.push({ t: cardCut_(x.ev, 110), c: CARD_C.gray }); }
+      if (i < items.length - 1) segs.push({ t: '\n' });
+    });
+    const ti = lines.findIndex(l => l.startsWith('⚖️'));
+    if (ti >= 0) {
+      tarjih = cardCut_(lines[ti].replace(/^⚖️\s*الترجيح:\s*/, ''), 130);
+      const why = lines.slice(ti + 1).find(l => l.startsWith('سببه'));
+      if (why && tarjih.length < 90) tarjih += '\n' + cardCut_(why, 115);
+    }
+  } else {
+    const ti = lines.findIndex(l => l.trim().startsWith('✦'));
+    const body = lines.slice(ti + 1).filter(l => l.trim() && !l.startsWith('📖') && !l.startsWith('📌')).join(' ');
+    segs.push({ t: cardCut_(body, 620) });
+  }
+  // التوثيق: الحواشي التي وردت أرقامها في النص المعروض فقط
+  const notes = {};
+  if (sep !== -1) all.slice(sep + 1).forEach(l => {
+    const m = l.trim().match(/^\(([٠-٩]+)\)\s*(.+)$/);
+    if (m) notes[m[1]] = cardClean_(m[2], true);
+  });
+  const shown = p_refs_(segs.map(x => x.t).join(' ') + ' ' + (tarjih || ''));
+  const foot = shown.filter(n => notes[n]).map(n => '(' + n + ') ' + notes[n]).join('  ');
+  return { title: cardClean_(it.title), sub: it.kitab + ' — ' + cardClean_(it.bab), segs, tarjih, page, foot };
+}
+
+function p_refs_(txt) {
+  const out = [];
+  (txt.match(/\(\s*[٠-٩]+\s*\)/g) || []).forEach(r => { const n = r.replace(/[^٠-٩]/g, ''); if (out.indexOf(n) === -1) out.push(n); });
+  return out;
+}
+
+function cardRgb_(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return { red: (n >> 16 & 255) / 255, green: (n >> 8 & 255) / 255, blue: (n & 255) / 255 };
+}
+
+function cardPres_() {
+  const props = PropertiesService.getScriptProperties();
+  let pres = null;
+  const saved = props.getProperty('CARD_PRES');
+  if (saved) { try { pres = SlidesApp.openById(JSON.parse(saved).id); } catch (e) { pres = null; } }
+  if (!pres) {
+    pres = SlidesApp.create('بطاقات السلسبيل (يستعمله البوت — لا تحذفه)');
+    props.setProperty('CARD_PRES', JSON.stringify({ id: pres.getId() }));
+  }
+  const W = pres.getPageWidth(), H = pres.getPageHeight();
+  if (H <= W) {
+    const url = 'https://docs.google.com/presentation/d/' + pres.getId() + '/edit';
+    if (!CacheService.getScriptCache().get('cardsize')) {
+      CacheService.getScriptCache().put('cardsize', '1', 3600);
+      try { sendTelegram_(ADMIN_CHAT, 'خطوة واحدة لتفعيل صور المسائل: افتح هذا الملف، ثم من القائمة: ملف ← إعداد الصفحة ← مخصّص ← اكتب 1080 × 1920 واختر «بكسل» ← تطبيق.\n' + url, 'plain'); } catch (e) {}
+    }
+    throw new Error('مقاس ملف البطاقات عرضي؛ اجعله طوليًّا 1080×1920 بكسل من: ملف ← إعداد الصفحة. الرابط: ' + url);
+  }
+  return { id: pres.getId(), W: W, H: H };
+}
+
+function cardApi_(path, method, body) {
+  const opt = { method: method || 'get', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() } };
+  if (body) { opt.contentType = 'application/json'; opt.payload = JSON.stringify(body); }
+  const res = UrlFetchApp.fetch('https://slides.googleapis.com/v1/presentations/' + path, opt);
+  const j = JSON.parse(res.getContentText() || '{}');
+  if (res.getResponseCode() !== 200) throw new Error('Slides ' + res.getResponseCode() + ': ' + ((j.error && j.error.message) || '').slice(0, 200));
+  return j;
+}
+
+/* أكبر خط يتسع له النص في الصندوق (تقدير بمقاييس خط أميري) */
+function cardFit_(txt, w, h, lh, min, max) {
+  const iw = w - 16, ih = h - 16;
+  for (let size = max; size > min; size -= 0.5) {
+    const per = Math.floor(iw / (size * 0.43));
+    const lines = txt.split('\n').reduce((s, para) => s + Math.max(1, Math.ceil(para.length / per)), 0);
+    if (lines * size * lh <= ih * 0.9) return size;
+  }
+  return min;
+}
+
+/* يصنع صورة PNG للمسألة (مقاس حالة الواتساب ٩:١٦) */
+function cardMake_(it) {
+  const P = cardPres_();
+  const W = P.W, H = P.H, k = W / 405;          // كل المقاسات نسبية لعرض البطاقة
+  const p = cardParts_(it);
+  const sid = 'cs' + Date.now() + Math.floor(Math.random() * 1000);
+  const req = [];
+  const PT = v => ({ magnitude: v, unit: 'PT' });
+  const shape = (id, type, x, y, w, h) => req.push({ createShape: { objectId: id, shapeType: type,
+    elementProperties: { pageObjectId: sid, size: { width: PT(w), height: PT(h) },
+      transform: { scaleX: 1, scaleY: 1, translateX: x, translateY: y, unit: 'PT' } } } });
+  const fill = (id, hex, line, align) => {
+    const sp = {}, f = [];
+    if (hex) { sp.shapeBackgroundFill = { solidFill: { color: { rgbColor: cardRgb_(hex) } } }; f.push('shapeBackgroundFill.solidFill.color'); }
+    else { sp.shapeBackgroundFill = { propertyState: 'NOT_RENDERED' }; f.push('shapeBackgroundFill.propertyState'); }
+    if (line) { sp.outline = { outlineFill: { solidFill: { color: { rgbColor: cardRgb_(line) } } }, weight: PT(1.5 * k) }; f.push('outline.outlineFill.solidFill.color', 'outline.weight'); }
+    else { sp.outline = { propertyState: 'NOT_RENDERED' }; f.push('outline.propertyState'); }
+    sp.contentAlignment = align || 'TOP'; f.push('contentAlignment');
+    req.push({ updateShapeProperties: { objectId: id, shapeProperties: sp, fields: f.join(',') } });
+  };
+  const text = (id, segs, size, color, bold, center, spacing) => {
+    let full = '', ranges = [];
+    segs.forEach(s => { const a = full.length; full += s.t; if (s.b || s.c) ranges.push({ a, z: full.length, s }); });
+    full = full.replace(/\n+$/, '');
+    req.push({ insertText: { objectId: id, text: full, insertionIndex: 0 } });
+    req.push({ updateTextStyle: { objectId: id, textRange: { type: 'ALL' },
+      style: { fontFamily: 'Amiri', fontSize: PT(size), bold: !!bold, foregroundColor: { opaqueColor: { rgbColor: cardRgb_(color) } } },
+      fields: 'fontFamily,fontSize,bold,foregroundColor' } });
+    ranges.forEach(r => {
+      const z = Math.min(r.z, full.length); if (z <= r.a) return;
+      const st = {}, f = [];
+      if (r.s.b) { st.bold = true; f.push('bold'); }
+      if (r.s.c) { st.foregroundColor = { opaqueColor: { rgbColor: cardRgb_(r.s.c) } }; f.push('foregroundColor'); }
+      req.push({ updateTextStyle: { objectId: id, textRange: { type: 'FIXED_RANGE', startIndex: r.a, endIndex: z }, style: st, fields: f.join(',') } });
+    });
+    req.push({ updateParagraphStyle: { objectId: id, textRange: { type: 'ALL' },
+      style: { direction: 'RIGHT_TO_LEFT', alignment: center ? 'CENTER' : 'START', lineSpacing: spacing || 115, spaceBelow: PT(5 * k) },
+      fields: 'direction,alignment,lineSpacing,spaceBelow' } });
+  };
+
+  req.push({ createSlide: { objectId: sid, slideLayoutReference: { predefinedLayout: 'BLANK' } } });
+  req.push({ updatePageProperties: { objectId: sid, pageProperties: { pageBackgroundFill: { solidFill: { color: { rgbColor: cardRgb_(CARD_C.bg) } } } }, fields: 'pageBackgroundFill.solidFill.color' } });
+
+  const m = 22 * k;
+  shape(sid + 'f', 'RECTANGLE', 10 * k, 10 * k, W - 20 * k, H - 20 * k); fill(sid + 'f', null, CARD_C.gold);
+  shape(sid + 'h', 'TEXT_BOX', m, 22 * k, W - 2 * m, 36 * k); fill(sid + 'h', null, null, 'MIDDLE');
+  text(sid + 'h', [{ t: 'السلسبيل في شرح الدليل' }], 16 * k, CARD_C.gold, true, true, 75);
+  shape(sid + 's', 'TEXT_BOX', m, 56 * k, W - 2 * m, 26 * k); fill(sid + 's', null, null, 'MIDDLE');
+  text(sid + 's', [{ t: p.sub }], 11 * k, CARD_C.soft, false, true, 75);
+  const tl = p.title.length, tSize = (tl < 28 ? 25 : tl < 50 ? 21 : tl < 80 ? 18 : 15.5) * k;
+  shape(sid + 't', 'TEXT_BOX', m, 82 * k, W - 2 * m, 88 * k); fill(sid + 't', null, null, 'MIDDLE');
+  text(sid + 't', [{ t: p.title }], tSize, '#ffffff', true, true, 68);
+
+  const top = 178 * k, foot = 52 * k;
+  // صندوق التوثيق أسفل البطاقة
+  const fSize = 9.5, fPer = Math.floor((W / k - 2 * 22 - 16) / (fSize * 0.43));
+  if (p.foot && p.foot.length + 9 > fPer * 6) p.foot = p.foot.slice(0, fPer * 6 - 12).replace(/\s\S*$/, '') + '…';
+  const fLines = p.foot ? Math.ceil((p.foot.length + 9) / fPer) : 0;
+  const fH = fLines ? (fLines * fSize * 1.55 + 26) * k : 0;
+  const tarH = p.tarjih ? (p.tarjih.length > 110 ? 104 : 80) * k : 0;
+  const bodyH = H - top - foot - (tarH ? tarH + 10 * k : 0) - (fH ? fH + 6 * k : 0) - 14 * k;
+  const bSize = cardFit_(p.segs.map(x => x.t).join(''), (W - 2 * m) / k, bodyH / k, 1.62, 11, 21) * k;
+  shape(sid + 'b', 'ROUND_RECTANGLE', m, top, W - 2 * m, bodyH); fill(sid + 'b', CARD_C.cream, null, 'MIDDLE');
+  text(sid + 'b', p.segs, bSize, CARD_C.ink, false, false, 102);
+  if (p.tarjih) {
+    shape(sid + 'r', 'ROUND_RECTANGLE', m, top + bodyH + 10 * k, W - 2 * m, tarH); fill(sid + 'r', CARD_C.gold, null, 'MIDDLE');
+    text(sid + 'r', [{ t: 'الراجح: ', b: true, c: CARD_C.bg }, { t: p.tarjih }], cardFit_('الراجح: ' + p.tarjih, (W - 2 * m) / k, tarH / k, 1.55, 11, 16) * k, CARD_C.ink, false, false, 98);
+  }
+  if (fH) {
+    shape(sid + 'n', 'TEXT_BOX', m, H - foot - 8 * k - fH, W - 2 * m, fH); fill(sid + 'n', null, null, 'TOP');
+    text(sid + 'n', [{ t: 'التوثيق: ', b: true, c: CARD_C.gold }, { t: p.foot }], fSize * k, CARD_C.soft, false, false, 95);
+  }
+  shape(sid + 'o', 'TEXT_BOX', m, H - foot - 6 * k, W - 2 * m, foot - 4 * k); fill(sid + 'o', null, null, 'MIDDLE');
+  text(sid + 'o', [{ t: (p.page ? p.page + '   •   ' : '') + 'للسؤال: @' + (askBotName_() || 'salsabil_ask_bot') }], 11 * k, CARD_C.soft, false, true, 75);
+
+  cardApi_(P.id + ':batchUpdate', 'post', { requests: req });
+  try {
+    const th = cardApi_(P.id + '/pages/' + sid + '/thumbnail?thumbnailProperties.mimeType=PNG&thumbnailProperties.thumbnailSize=LARGE');
+    return UrlFetchApp.fetch(th.contentUrl).getBlob().setName('salsabil-' + it.row + '.png');
+  } finally {
+    try { cardApi_(P.id + ':batchUpdate', 'post', { requests: [{ deleteObject: { objectId: sid } }] }); } catch (e) { console.error(e); }
+  }
+}
+
+/* شغّلها مرة من المحرر: تصنع بطاقة مسألة «أكثر مدة النفاس» وترسلها لك في بوت اسأل السلسبيل */
+function cardTest() {
+  const it = askData_().find(x => x.title.indexOf('أكثر مدة النفاس') !== -1) || askData_()[0];
+  PropertiesService.getScriptProperties().deleteProperty('img_' + CARD_VER + '_' + it.row);
+  askCard_(ADMIN_CHAT, it.row);
+}
+
+/* ================== الباقات الموسمية ================== */
+function hijriToday_() {
+  const d = new Date();
+  try {
+    const parts = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura', { timeZone: 'Asia/Riyadh', day: 'numeric', month: 'numeric', year: 'numeric' }).formatToParts(d);
+    const g = t => Number((parts.find(x => x.type === t) || {}).value);
+    const h = { y: g('year'), m: g('month'), d: g('day') };
+    if (h.y > 1400 && h.y < 1600 && h.m >= 1 && h.m <= 12) return h;
+  } catch (e) {}
+  // حساب تقريبي (± يوم)
+  const y = d.getFullYear(), mo = d.getMonth() + 1, da = d.getDate(), F = Math.floor;
+  const jd = F((1461 * (y + 4800 + F((mo - 14) / 12))) / 4) + F((367 * (mo - 2 - 12 * F((mo - 14) / 12))) / 12) - F((3 * F((y + 4900 + F((mo - 14) / 12)) / 100)) / 4) + da - 32075;
+  let l = jd - 1948440 + 10632; const n = F((l - 1) / 10631); l = l - 10631 * n + 354;
+  const j = F((10985 - l) / 5316) * F((50 * l) / 17719) + F(l / 5670) * F((43 * l) / 15238);
+  l = l - F((30 - j) / 15) * F((17719 * j) / 50) - F(j / 16) * F((15238 * j) / 43) + 29;
+  const hm = F((24 * l) / 709);
+  return { y: 30 * n + j - 30, m: hm, d: l - F((709 * hm) / 24) };
+}
+
+function seasons_() {
+  const h = hijriToday_(), now = new Date(), gm = now.getMonth() + 1, gy = now.getFullYear();
+  return [
+    { id: 'ramadan', name: 'رمضان', icon: '🌙', perDay: 2, key: h.y, on: (h.m === 8 && h.d >= 15) || h.m === 9 || (h.m === 10 && h.d <= 1),
+      match: it => /كتاب الصيام|كتاب الاعتكاف/.test(it.kitab) || /زكاة الفطر|صلاة العيدين/.test(it.bab) },
+    { id: 'hajj', name: 'الحج والأضاحي', icon: '🕋', perDay: 2, key: h.y, on: h.m === 11 || (h.m === 12 && h.d <= 13),
+      match: it => it.kitab === 'كتاب الحج' || /صلاة العيدين/.test(it.bab) },
+    { id: 'ashura', name: 'عاشوراء', icon: '📅', perDay: 1, key: h.y, on: h.m === 1 && h.d <= 10,
+      match: it => /عاشوراء/.test(it.title) },
+    { id: 'winter', name: 'الشتاء', icon: '❄️', perDay: 1, key: gm === 12 ? gy : gy - 1, on: gm === 12 || gm === 1 || gm === 2,
+      match: it => /مسح الخفين|المسح على الجبيرة|التيمم|فصل في الجمع|الاستسقاء/.test(it.bab) || /المطر|البرد|الوحل/.test(it.title) }
+  ];
+}
+
+function seasonItems_(s, data) { return (data || askData_()).filter(s.match); }
+
+/* يُستدعى مع الدفعة المسائية: ينشر مسألة الموسم صورةً في القناة */
+function seasonDaily_(conf) {
+  try {
+    if (conf && conf.seasonOff) return;
+    if (new Date().getHours() < 12) return;            // مع الدفعة المسائية فقط
+    const props = PropertiesService.getScriptProperties();
+    const data = askData_();
+    for (const s of seasons_().filter(x => x.on)) {
+      const items = seasonItems_(s, data);
+      const key = 'season_' + s.id + '_' + s.key;
+      let i = Number(props.getProperty(key) || 0);
+      if (i >= items.length) continue;                 // انتهت مسائل هذا الموسم
+      for (let n = 0; n < s.perDay && i < items.length; n++, i++) seasonPost_(s, items[i], CHANNEL);
+      props.setProperty(key, String(i));
+      if (i >= items.length) sendTelegram_(ADMIN_CHAT, 'انتهت مسائل موسم ' + s.name + ' في القناة (' + items.length + ' مسألة).', 'plain');
+      return;                                          // موسم واحد في اليوم
+    }
+  } catch (e) {
+    try { sendTelegram_(ADMIN_CHAT, 'تنبيه: تعذّر نشر مسألة الموسم: ' + e.message, 'plain'); } catch (_) {}
+  }
+}
+
+function seasonPost_(s, it, chat) {
+  const tag = '#مسائل_' + s.name.replace(/\s+/g, '_');
+  const link = /^\d+$/.test(it.msg) ? '\n📖 المسألة كاملة بأدلتها: https://t.me/salsabil_fawaid/' + it.msg : '';
+  const cap = s.icon + ' مسألة الموسم — ' + s.name + '\n\n«' + it.title + '»' + link +
+              '\n\n🤖 اسأل السلسبيل: @' + (askBotName_() || 'salsabil_ask_bot') + '\n' + tag;
+  const token = PropertiesService.getScriptProperties().getProperty('BOT_TOKEN');
+  try {
+    const r = tgPhoto_(token, chat, cardMake_(it), cap);
+    if (r.ok) return;
+    throw new Error(r.description);
+  } catch (e) {
+    console.error(e);
+    sendTelegram_(chat, s.icon + ' مسألة الموسم — ' + s.name + '\n📗 ' + it.kitab + '\n' + it.text + '\n\n' + tag, 'plain');
+  }
+}
+
+/* في البوت: قائمة مسائل الموسم الحالي */
+function askSeason_(chat, mid, pg) {
+  const act = seasons_().filter(x => x.on);
+  if (!act.length) {
+    return askSend_(chat, '🗓️ لا يوجد موسم الآن.\nالمواسم: رمضان (من منتصف شعبان)، الحج والأضاحي (ذو القعدة وأول ذي الحجة)، عاشوراء، الشتاء (ديسمبر إلى فبراير).');
+  }
+  const s = act[0];
+  const items = seasonItems_(s);
+  const pages = Math.max(1, Math.ceil(items.length / ASK_PAGE));
+  pg = Math.min(Math.max(pg || 0, 0), pages - 1);
+  const kb = items.slice(pg * ASK_PAGE, pg * ASK_PAGE + ASK_PAGE).map(it => [{ text: '✦ ' + it.title.slice(0, 60), callback_data: 'r:' + it.row }]);
+  const nav = [];
+  if (pg > 0) nav.push({ text: '→ السابق', callback_data: 's:' + (pg - 1) });
+  if (pg < pages - 1) nav.push({ text: 'التالي ←', callback_data: 's:' + (pg + 1) });
+  if (nav.length) kb.push(nav);
+  askMenu_(chat, mid, s.icon + ' مسائل موسم ' + s.name + ' من «السلسبيل في شرح الدليل» (' + askAr_(items.length) + ')' +
+    (pages > 1 ? '\nصفحة ' + askAr_(pg + 1) + ' من ' + askAr_(pages) : '') + '\nاختر المسألة:', kb);
+}
+
+/* شغّلها من المحرر لترى مسألة الموسم القادمة عندك أولًا (لا تُنشر في القناة) */
+function seasonPreview() {
+  const props = PropertiesService.getScriptProperties();
+  const s = seasons_().find(x => x.on);
+  if (!s) return sendTelegram_(ADMIN_CHAT, 'لا يوجد موسم الآن.', 'plain');
+  const items = seasonItems_(s);
+  const i = Number(props.getProperty('season_' + s.id + '_' + s.key) || 0);
+  sendTelegram_(ADMIN_CHAT, 'الموسم الحالي: ' + s.name + ' — ' + items.length + ' مسألة، نُشر منها ' + i + '. هذه المسألة التالية:', 'plain');
+  if (items[i]) seasonPost_(s, items[i], ADMIN_CHAT);
+}
+
+/* ================== ملف PDF منسّق (مسألة / باب / كتاب) ================== */
+const PDF_VER = 'p2';
+const PDF_C = { green: '#14573f', gold: '#9a7b1c', gray: '#5b6b62', ink: '#1f2a24', head: '#0f3d2e' };
+
+function askPdf_(chat, p) {
+  const tree = askTree_();
+  let items = [], name = '', key = '';
+  if (p[0] === 'pm') {
+    const it = askData_().find(x => x.row === +p[1]); if (!it) return;
+    items = [it]; name = it.title; key = 'm' + it.row;
+  } else if (p[0] === 'pb') {
+    const k = tree[+p[1]], b = k && k.babs[+p[2]]; if (!b) return;
+    items = b.items; name = k.name + ' — ' + b.name; key = 'b' + b.items[0].row + '_' + b.items.length;
+  } else {
+    const k = tree[+p[1]]; if (!k) return;
+    items = [].concat.apply([], k.babs.map(b => b.items)); name = k.name; key = 'k' + items[0].row + '_' + items.length;
+  }
+  const props = PropertiesService.getScriptProperties();
+  const token = props.getProperty('ASK_TOKEN');
+  const pkey = 'pdf_' + PDF_VER + '_' + key;
+  const caption = '📄 ' + name + '\nمن «السلسبيل في شرح الدليل» — ' + askAr_(items.length) + ' مسألة\n🤖 @' + (askBotName_() || 'salsabil_ask_bot');
+  const saved = props.getProperty(pkey);
+  if (saved && tgDoc_(token, chat, saved, caption).ok) return;
+  askSend_(chat, '⏳ أجهّز ملف PDF «' + name + '» (' + askAr_(items.length) + ' مسألة)…' + (items.length > 60 ? '\nالملف كبير، قد يستغرق دقيقة أو أكثر.' : ''));
+  askApi_('sendChatAction', { chat_id: chat, action: 'upload_document' });
+  try {
+    const blob = pdfMake_(items, name);
+    const r = tgDoc_(token, chat, blob, caption);
+    if (!r.ok) throw new Error(r.description);
+    props.setProperty(pkey, r.result.document.file_id);
+  } catch (e) {
+    console.error(e);
+    askSend_(chat, 'تعذّر إنشاء الملف الآن، حاول بعد قليل.');
+    if (String(chat) !== ADMIN_CHAT) try { sendTelegram_(ADMIN_CHAT, 'تنبيه: خطأ في ملف PDF: ' + e.message, 'plain'); } catch (_) {}
+  }
+}
+
+function tgDoc_(token, chat, doc, caption) {
+  const res = UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/sendDocument',
+    { method: 'post', payload: { chat_id: String(chat), document: doc, caption: String(caption).slice(0, 1024) }, muteHttpExceptions: true });
+  return JSON.parse(res.getContentText());
+}
+
+/* يبني مستند Google بخط أميري من اليمين لليسار، ثم يصدّره PDF ويحذف المستند */
+function pdfMake_(items, name) {
+  const doc = DocumentApp.create('السلسبيل — ' + name);
+  const id = doc.getId();
+  try {
+    const body = doc.getBody();
+    body.setPageWidth(595.3).setPageHeight(841.9).setMarginTop(50).setMarginBottom(50).setMarginLeft(54).setMarginRight(54);
+    const H = DocumentApp.HorizontalAlignment;
+    // في الفقرة العربية (من اليمين لليسار): LEFT = بداية السطر = جهة اليمين
+    const A = { right: H.LEFT, left: H.RIGHT, center: H.CENTER, justify: H.JUSTIFY };
+    const bodyBox = { c: body, fresh: false };
+
+    const add = (box, segs, o) => {
+      o = o || {};
+      const txt = segs.map(x => x.t).join('') || ' ';
+      let p;
+      if (box.fresh) { p = box.c.getChild(0).asParagraph(); p.setText(txt); box.fresh = false; }
+      else p = box.c.appendParagraph(txt);
+      p.setLeftToRight(false).setAlignment(o.align || A.justify).setLineSpacing(o.ls || 1.2)
+       .setSpacingBefore(o.before || 0).setSpacingAfter(o.after === undefined ? 4 : o.after);
+      if (o.indent) p.setIndentStart(o.indent);
+      const t = p.editAsText();
+      t.setFontSize(o.size || 13).setForegroundColor(o.color || PDF_C.ink).setBold(!!o.bold);
+      let i = 0;
+      segs.forEach(x => {
+        const z = i + x.t.length - 1;
+        if (x.t.length) {
+          if (x.b) t.setBold(i, z, true);
+          if (x.c) t.setForegroundColor(i, z, x.c);
+          if (x.s) t.setFontSize(i, z, x.s);
+        }
+        i += x.t.length;
+      });
+      return p;
+    };
+    // صندوق ملوّن (جدول بخلية واحدة)
+    const box = (bg, border, pad) => {
+      const tb = body.appendTable([['']]);
+      tb.setBorderColor(border || bg).setBorderWidth(border ? 1 : 0);
+      const c = tb.getCell(0, 0);
+      c.setBackgroundColor(bg).setPaddingTop(pad || 6).setPaddingBottom(pad || 6).setPaddingLeft(12).setPaddingRight(12);
+      return { c: c, fresh: true };
+    };
+
+    // رأس كل صفحة
+    const hd = doc.addHeader();
+    const hp = hd.getParagraphs()[0];
+    hp.setText('«السلسبيل في شرح الدليل» — ' + name);
+    hp.setLeftToRight(false).setAlignment(A.center).editAsText().setFontSize(9).setForegroundColor(PDF_C.gray);
+
+    const first = body.getParagraphs()[0];
+    first.setText(' ');
+    const multi = items.length > 1;
+
+    // الغلاف (للباب والكتاب)
+    if (multi) {
+      add(bodyBox, [{ t: ' ' }], { after: 120 });
+      const cv = box(PDF_C.head, PDF_C.gold, 26);
+      add(cv, [{ t: '«السلسبيل في شرح الدليل»' }], { align: A.center, size: 30, bold: true, color: '#ffffff', after: 10 });
+      add(cv, [{ t: name }], { align: A.center, size: 22, bold: true, color: '#e8c766', after: 10 });
+      add(cv, [{ t: 'الأقوال وأدلتها، وترجيح المؤلف وسببه، مع التوثيق' }], { align: A.center, size: 14, color: '#cfe3d8', after: 4 });
+      add(cv, [{ t: 'عدد المسائل: ' + askAr_(items.length) }], { align: A.center, size: 13, color: '#cfe3d8', after: 0 });
+      add(bodyBox, [{ t: 'بوت «اسأل السلسبيل»: @' + (askBotName_() || 'salsabil_ask_bot') + '   •   قناة الفوائد: ' + CHANNEL }],
+          { align: A.center, size: 11, color: PDF_C.gray, before: 30 });
+    }
+
+    // الفهرس
+    const groups = [];
+    items.forEach(it => { const g = groups[groups.length - 1]; if (!g || g.bab !== it.bab) groups.push({ bab: it.bab, items: [it] }); else g.items.push(it); });
+    if (multi) {
+      body.appendPageBreak();
+      const ix = box(PDF_C.head, null, 8);
+      add(ix, [{ t: 'الفهرس' }], { align: A.center, size: 20, bold: true, color: '#ffffff', after: 0 });
+      let n = 0;
+      groups.forEach(g => {
+        add(bodyBox, [{ t: '◆ ' + cardClean_(g.bab) }], { align: A.right, size: 14, bold: true, color: PDF_C.green, before: 10, after: 3 });
+        g.items.forEach(it => add(bodyBox, [{ t: askAr_(++n) + '. ', b: true, c: PDF_C.gold }, { t: cardClean_(it.title) }], { align: A.right, size: 12, indent: 16, after: 1 }));
+      });
+    }
+
+    // المسائل
+    let num = 0;
+    groups.forEach(g => {
+      if (multi) body.appendPageBreak();
+      const bb = box(PDF_C.head, PDF_C.gold, 10);
+      add(bb, [{ t: cardClean_(g.bab) }], { align: A.center, size: 20, bold: true, color: '#ffffff', after: 0 });
+      add(bodyBox, [{ t: ' ' }], { size: 6, after: 0 });
+      g.items.forEach(it => {
+        num++;
+        const tb = box('#f4efe0', PDF_C.gold, 6);
+        add(tb, [{ t: 'المسألة (' + askAr_(num) + '): ', c: PDF_C.gold }, { t: cardClean_(it.title) }], { align: A.right, size: 16, bold: true, color: PDF_C.green, after: 0 });
+        pdfMasala_(it, add, A, bodyBox, box);
+        add(bodyBox, [{ t: ' ' }], { size: 8, after: 6 });
+      });
+    });
+
+    body.editAsText().setFontFamily('Amiri');       // خط أميري للمستند كله دفعة واحدة
+    hd.editAsText().setFontFamily('Amiri');
+    doc.saveAndClose();
+    return DriveApp.getFileById(id).getAs('application/pdf').setName('السلسبيل - ' + name.replace(/[\\/:*?"<>|]/g, ' ') + '.pdf');
+  } finally {
+    try { DriveApp.getFileById(id).setTrashed(true); } catch (e) {}
+  }
+}
+
+/* سطور المسألة كما في الجدول (الطريقة الأولى)، بتنسيق الكتاب */
+function pdfMasala_(it, add, A, B, box) {
+  const lines = it.text.split('\n');
+  const start = lines.findIndex(l => l.trim().startsWith('✦')) + 1;
+  let inNotes = false, tbox = null;
+  add(B, [{ t: ' ' }], { size: 4, after: 0 });
+  for (let i = Math.max(start, 1); i < lines.length; i++) {
+    const l = lines[i].trim();
+    if (!l) continue;
+    if (/^ـ{3,}/.test(l)) { inNotes = true; tbox = null; add(B, [{ t: 'ــــــــــــــــ' }], { align: A.right, size: 10, color: PDF_C.gray, before: 6, after: 0 }); continue; }
+    if (l.startsWith('📖')) { add(B, [{ t: cardClean_(l.replace('📖', ''), true) }], { align: A.left, size: 10.5, color: PDF_C.gray, before: 2, after: 2 }); continue; }
+    if (inNotes) {
+      if (/^التوثيق/.test(l)) { add(B, [{ t: 'التوثيق:' }], { align: A.right, size: 10, bold: true, color: PDF_C.gold, after: 1 }); continue; }
+      add(B, [{ t: cardClean_(l, true) }], { align: A.right, size: 10, color: PDF_C.gray, after: 1, ls: 1.1 });
+      continue;
+    }
+    let m;
+    if ((m = l.match(/^⚖️\s*(الترجيح:)\s*(.*)$/))) {
+      tbox = box('#fbf3d5', PDF_C.gold, 6);
+      add(tbox, [{ t: m[1] + ' ', c: PDF_C.gold }, { t: cardClean_(m[2], true) }], { bold: true, after: 2 });
+      continue;
+    }
+    if (tbox && (m = l.match(/^(سببه:)\s*(.*)$/))) { add(tbox, [{ t: m[1] + ' ', b: true, c: PDF_C.gold }, { t: cardClean_(m[2], true) }], { after: 2 }); continue; }
+    tbox = null;
+    if ((m = l.match(/^🔹\s*(القول [^:]+:)\s*(.*)$/))) { add(B, [{ t: m[1] + ' ', b: true, c: PDF_C.green }, { t: cardClean_(m[2], true) }], { before: 6 }); continue; }
+    if (/^(الدليل|الأدلة|دليلهم|أدلته)\s*:?$/.test(l)) { add(B, [{ t: l.replace(/:?$/, ':') }], { align: A.right, bold: true, color: PDF_C.gray, after: 1 }); continue; }
+    if (/^-\s+/.test(l)) { add(B, [{ t: '• ' + cardClean_(l.replace(/^-\s+/, ''), true) }], { indent: 16, after: 2 }); continue; }
+    if ((m = l.match(/^(سببه:)\s*(.*)$/))) { add(B, [{ t: m[1] + ' ', b: true, c: PDF_C.gold }, { t: cardClean_(m[2], true) }]); continue; }
+    if (l.startsWith('📌')) { add(B, [{ t: 'فائدة: ', b: true, c: PDF_C.green }, { t: cardClean_(l.replace('📌', ''), true) }], { before: 4 }); continue; }
+    add(B, [{ t: cardClean_(l, true) }]);
+  }
+}
+
+/* شغّلها من المحرر لتجربة ملف PDF لباب الحيض */
+function pdfTest() {
+  const tree = askTree_();
+  let ki = 0, bi = tree[0].babs.findIndex(b => b.name.indexOf('الحيض') !== -1);
+  if (bi < 0) bi = 0;
+  PropertiesService.getScriptProperties().getKeys().filter(k => k.indexOf('pdf_') === 0).forEach(k => PropertiesService.getScriptProperties().deleteProperty(k));
+  askPdf_(ADMIN_CHAT, ['pb', String(ki), String(bi)]);
+}
+
+/* ================== صفحة «اسأل السلسبيل» العامة ================== */
+function doGet(e) {
+  const html = SpreadsheetApp.openById(SHEET_ID).getSheetByName('site').getRange('A1').getValue();
+  return HtmlService.createHtmlOutput(html)
+    .setTitle('اسأل السلسبيل')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+function siteData() {
+  return askData_().map(it => [it.kitab, it.bab, it.title, it.text.split('\n').slice(1).join('\n')]);
+}
