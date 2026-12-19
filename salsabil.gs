@@ -218,7 +218,7 @@ function askHandleText_(m) {
   if (/^\/\s*[A-Za-z]/.test(q)) q = q.replace(/^\/\s*/, '/').replace(/^\/[A-Za-z_]+/, c => c.toLowerCase()).replace(/@\w+bot\b/i, '');   // /Start و / start ← /start
   if (/^\/start [mw]\d*$/.test(q)) return bmStart_(m, q.split(' ')[1]);
   if (q === '/start' || q === '/help' || q === ASK_BTN.help) return askWelcome_(chat);
-  if (q === '/buttons' && String(chat) === ADMIN_CHAT) return bmBackfill_(chat);
+  if ((q === '/buttons' || q === '/buttons reset') && String(chat) === ADMIN_CHAT) return bmBackfill_(chat, q === '/buttons reset');
   if (q === '/menu' && String(chat) === ADMIN_CHAT) {
     askApi_('setMyCommands', { commands: [{ command: 'start', description: 'طريقة الاستعمال' }, { command: 'ask', description: 'اسأل بسؤالك كاملًا' },
       { command: 'index', description: 'فهرس الكتب والأبواب' }, { command: 'hadith', description: 'فهرس الأحاديث' }, { command: 'quiz', description: 'اختبرني' }] });
@@ -1819,23 +1819,32 @@ function bmStart_(m, arg) {
 }
 
 /* للمشرف: يضيف الزرين إلى الفوائد التي نُشرت قبل هذه الميزة (على دفعات) */
-function bmBackfill_(chat) {
+function bmBackfill_(chat, reset) {
   const props = PropertiesService.getScriptProperties();
   const token = props.getProperty('BOT_TOKEN');
+  if (reset) props.deleteProperty('bm_fill');
   const from = Number(props.getProperty('bm_fill') || 0);
   const list = askData_().filter(x => /^\d+$/.test(x.msg) && x.row > from);
   const t0 = Date.now();
-  let n = 0, last = from;
+  let ok = 0, bad = 0, err = '', last = from;
   for (const it of list) {
     if (Date.now() - t0 > 240000) break;
-    UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/editMessageReplyMarkup', { method: 'post', contentType: 'application/json',
-      payload: JSON.stringify({ chat_id: CHANNEL, message_id: Number(it.msg), reply_markup: bmMarkup_(it.row) }), muteHttpExceptions: true });
-    last = it.row; n++;
-    Utilities.sleep(120);
+    const j = JSON.parse(UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/editMessageReplyMarkup', { method: 'post', contentType: 'application/json',
+      payload: JSON.stringify({ chat_id: CHANNEL, message_id: Number(it.msg), reply_markup: bmMarkup_(it.row) }), muteHttpExceptions: true }).getContentText());
+    if (j.ok || /not modified/i.test(j.description || '')) ok++;
+    else {
+      bad++; if (!err) err = j.description;
+      if (j.error_code === 429) { Utilities.sleep(((j.parameters && j.parameters.retry_after) || 5) * 1000); continue; }
+      if (bad >= 5 && ok === 0) break;            // خطأ ثابت: نتوقف ونخبر
+    }
+    last = it.row;
+    Utilities.sleep(150);
   }
-  props.setProperty('bm_fill', String(last));
-  const left = list.length - n;
-  askSend_(chat, '✅ أُضيف الزران إلى ' + askAr_(n) + ' فائدة.' + (left > 0 ? '\nبقي ' + askAr_(left) + '؛ أرسل /buttons مرة أخرى.' : '\nاكتملت كل الفوائد المنشورة.'));
+  if (ok) props.setProperty('bm_fill', String(last));
+  const left = list.filter(x => x.row > last).length;
+  askSend_(chat, (ok ? '✅ أُضيف الزران إلى ' + askAr_(ok) + ' فائدة.' : '❌ لم يُضف الزران إلى أي فائدة.') +
+    (bad ? '\nتعذّر في ' + askAr_(bad) + ': ' + err : '') +
+    (left > 0 && ok ? '\nبقي ' + askAr_(left) + '؛ أرسل /buttons مرة أخرى.' : (ok && !left ? '\nاكتملت كل الفوائد المنشورة.' : '')));
 }
 
 /* للمشرف: رسالة ثابتة في القناة «أين وقفت؟» */
