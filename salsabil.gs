@@ -189,7 +189,7 @@ function esc_(s) {
 const ASK_MAX_RESULTS = 6;
 const ASK_PAGE = 8;
 const ASK_LOG_SHEET = 'سجل البوت';
-const ASK_BTN = { ai: '🤖 اسأل بسؤالك', read: '📖 أكمل قراءتي', khilaf: '📌 مخالفات المذهب', hadith: '📜 فهرس الأحاديث', weather: '🌦️ أحكام الطقس', season: '🗓️ مسائل الموسم', idx: '📚 الفهرس', rnd: '🎲 فائدة عشوائية', quiz: '🧠 اختبرني', help: 'ℹ️ طريقة الاستعمال' };
+const ASK_BTN = { ai: '🤖 اسأل بسؤالك', khilaf: '📌 مخالفات المذهب', hadith: '📜 فهرس الأحاديث', weather: '🌦️ أحكام الطقس', season: '🗓️ مسائل الموسم', idx: '📚 الفهرس', rnd: '🎲 فائدة عشوائية', quiz: '🧠 اختبرني', help: 'ℹ️ طريقة الاستعمال' };
 const ASK_STOP = new Set(('ما ماذا هل حكم في من على عن الى إلى او أو و ثم اذا إذا ان أن إن هو هي هذا هذه ذلك تلك التي الذي ' +
   'كيف متى لماذا لم لا يجوز يجب يصح مع بعد قبل عند كل بين اريد أريد ابي ابغى غير سؤال مسألة مساله السلام عليكم شيخ يا').split(' ').map(w => askNorm_(w)));
 
@@ -222,7 +222,6 @@ function askHandleText_(m) {
   }
   if (q === '/quiz' || q === ASK_BTN.quiz) return askQuiz_(chat);
   if (q === '/season' || q === ASK_BTN.season) return askSeason_(chat, null, 0);
-  if (q === '/read' || q === ASK_BTN.read) return askReadWhere_(chat);
   if (q === '/khilaf' || q === ASK_BTN.khilaf) return askKhilafKitabs_(chat, null);
   if (q === '/hadith' || q === ASK_BTN.hadith) return askHadithMenu_(chat, null);
   if (q === '/weather' || q === ASK_BTN.weather) return askWeather_(m);
@@ -299,7 +298,6 @@ function askWelcome_(chat) {
       ASK_BTN.ai + ': اكتب سؤالك كاملًا بحالتك وتفاصيلها، فأجيبك من الكتاب\n' +
       '🎙️ أرسل سؤالك رسالةً صوتية، فأجيبك صوتًا ونصًّا\n' +
       ASK_BTN.season + ': مسائل الموسم الحالي (الشتاء، رمضان، الحج…)\n' +
-      ASK_BTN.read + ': اقرأ الكتاب بالترتيب، ويحفظ البوت أين وقفت ونسبة ما قرأت\n' +
       ASK_BTN.khilaf + ': المسائل التي رجّح فيها المؤلف خلاف المذهب\n' +
       ASK_BTN.hadith + ': أحاديث الكتاب مرتبة بمصادرها، أو اكتب: حديث + كلمات منه\n' +
       ASK_BTN.weather + ': مسائل المطر والبرد في مدينتك كل صباح\n' +
@@ -310,7 +308,7 @@ function askWelcome_(chat) {
       ASK_BTN.rnd + ': فائدة مختارة\n\n' +
       '💡 تستطيع البحث من أي محادثة: اكتب معرّف البوت ثم المسألة، وأرسل الفائدة لمن تشاء.\n\n' +
       'قناة الفوائد اليومية: @salsabil_fawaid',
-    reply_markup: { keyboard: [[{ text: ASK_BTN.ai }], [{ text: ASK_BTN.read }], [{ text: ASK_BTN.idx }, { text: ASK_BTN.season }], [{ text: ASK_BTN.khilaf }, { text: ASK_BTN.hadith }],
+    reply_markup: { keyboard: [[{ text: ASK_BTN.ai }], [{ text: ASK_BTN.idx }, { text: ASK_BTN.season }], [{ text: ASK_BTN.khilaf }, { text: ASK_BTN.hadith }],
                                [{ text: ASK_BTN.weather }, { text: ASK_BTN.quiz }], [{ text: ASK_BTN.rnd }, { text: ASK_BTN.help }]],
                     resize_keyboard: true, is_persistent: true }
   });
@@ -340,11 +338,6 @@ function askHandleCallback_(cq) {
   else if (p[0] === 'hi') askHadithShow_(chat, +p[1]);
   else if (p[0] === 'wc') { CacheService.getScriptCache().put('st_city_' + chat, '1', 600); askSend_(chat, '🌦️ اكتب اسم مدينتك، مثل: تبوك'); }
   else if (p[0] === 'wo') weatherOff_(chat);
-  else if (p[0] === 'rn') askReadShow_(chat, +p[1]);
-  else if (p[0] === 'rw') askReadWhere_(chat);
-  else if (p[0] === 'rp') askReadProgress_(chat);
-  else if (p[0] === 'rk') askReadKitabs_(chat, mid);
-  else if (p[0] === 'rs') { const k = askTree_()[+p[1]]; if (k) askReadShow_(chat, k.babs[0].items[0].row); }
 }
 
 /* ---------- الفهرس: كتاب ← باب ← مسألة ---------- */
@@ -454,7 +447,6 @@ function askFaidaText_(r) {
   return t + (bn ? '\n\n🤖 اسأل السلسبيل: @' + bn : '');
 }
 function askSendFaida_(chat, r) {
-  try { readMark_(chat, r.row, false); } catch (e) { console.error(e); }
   askApi_('sendMessage', { chat_id: chat, text: askFaidaText_(r).slice(0, 4096), disable_web_page_preview: true,
     reply_markup: { inline_keyboard: [[{ text: '🖼️ صورة للحالات', callback_data: 'c:' + r.row }, { text: '📄 PDF', callback_data: 'pm:' + r.row }],
                                       [{ text: '🔊 استمع للمسألة', callback_data: 'v:' + r.row }]] } });
@@ -1768,101 +1760,6 @@ function askHadithSearch_(chat, q) {
   if (!hits.length) return askSend_(chat, 'لم أجد حديثًا فيه «' + q + '» في أحاديث الكتاب.');
   askApi_('sendMessage', { chat_id: chat, text: '📜 أحاديث فيها «' + q + '»:',
     reply_markup: { inline_keyboard: hits.map(o => [{ text: '«' + o.x.h.slice(0, 55) + (o.x.h.length > 55 ? '…' : '') + '»', callback_data: 'hi:' + o.i }]) } });
-}
-
-/* ================== أين وقفت في القراءة ================== */
-const RD_SHEET = 'القراءة';
-
-function rdSheet_() {
-  const ss = SpreadsheetApp.openById(SHEET_ID);
-  let sh = ss.getSheetByName(RD_SHEET);
-  if (!sh) { sh = ss.insertSheet(RD_SHEET); sh.appendRow(['المستخدم', 'آخر مسألة (صف)', 'المقروء', 'آخر تحديث']); sh.setRightToLeft(true); sh.hideSheet(); }
-  return sh;
-}
-function rdGet_(chat) {
-  const sh = rdSheet_(), v = sh.getDataRange().getValues();
-  for (let i = 1; i < v.length; i++) if (String(v[i][0]) === String(chat)) return { i: i + 1, pos: Number(v[i][1]) || 0, bits: rdDecode_(String(v[i][2] || '')) };
-  return { i: 0, pos: 0, bits: [] };
-}
-function rdSave_(chat, st) {
-  const sh = rdSheet_(), row = [String(chat), st.pos, rdEncode_(st.bits), new Date()];
-  if (st.i) sh.getRange(st.i, 1, 1, 4).setValues([row]); else { sh.appendRow(row); }
-}
-function rdEncode_(bits) {
-  const bytes = [];
-  for (let i = 0; i < bits.length; i += 8) { let b = 0; for (let j = 0; j < 8; j++) if (bits[i + j]) b |= 1 << j; bytes.push(b > 127 ? b - 256 : b); }
-  return bytes.length ? Utilities.base64Encode(bytes) : '';
-}
-function rdDecode_(s) {
-  if (!s) return [];
-  const bytes = Utilities.base64Decode(s), bits = [];
-  for (let i = 0; i < bytes.length; i++) { const b = bytes[i] & 255; for (let j = 0; j < 8; j++) bits[i * 8 + j] = (b >> j) & 1; }
-  return bits;
-}
-/* يعلّم المسألة مقروءة، ويحفظ المكان إن كان من القراءة بالترتيب */
-function readMark_(chat, row, move) {
-  const st = rdGet_(chat);
-  if (!move && st.bits[row]) return st;
-  st.bits[row] = 1;
-  if (move) st.pos = row;
-  rdSave_(chat, st);
-  return st;
-}
-
-function askReadWhere_(chat) {
-  const data = askData_(), st = rdGet_(chat);
-  const i = data.findIndex(x => x.row === st.pos);
-  if (i === -1) {
-    return askApi_('sendMessage', { chat_id: chat, text: '📖 قراءة «السلسبيل في شرح الدليل» بالترتيب\n\nأعرض لك المسائل واحدة بعد واحدة، وأحفظ أين وقفت، فترجع متى شئت وتكمل من مكانك.\n\nمن أين تبدأ؟',
-      reply_markup: { inline_keyboard: [[{ text: '▶️ من أول الكتاب', callback_data: 'rn:' + data[0].row }], [{ text: '📚 اختر كتابًا أبدأ منه', callback_data: 'rk' }]] } });
-  }
-  const it = data[i], read = data.filter(x => st.bits[x.row]).length;
-  const kb = [];
-  if (data[i + 1]) kb.push([{ text: '▶️ أكمل: ' + data[i + 1].title.slice(0, 45), callback_data: 'rn:' + data[i + 1].row }]);
-  kb.push([{ text: '↩️ أعد آخر مسألة قرأتها', callback_data: 'rn:' + it.row }]);
-  kb.push([{ text: '📊 تقدّمي في الكتب', callback_data: 'rp' }, { text: '📚 ابدأ من كتاب آخر', callback_data: 'rk' }]);
-  askApi_('sendMessage', { chat_id: chat, text: '📍 وقفتَ عند:\n✦ ' + it.title + '\n' + it.kitab + ' — ' + it.bab +
-    '\n\nالمسألة ' + askAr_(i + 1) + ' من ' + askAr_(data.length) + ' في الترتيب\nقرأتَ ' + askAr_(read) + ' مسألة (' + askAr_(Math.round(read * 100 / data.length)) + '٪ من المحمّل)',
-    reply_markup: { inline_keyboard: kb } });
-}
-
-function askReadShow_(chat, row) {
-  const data = askData_(), i = data.findIndex(x => x.row === row);
-  if (i === -1) return;
-  const it = data[i];
-  const st = readMark_(chat, row, true);
-  const k = askTree_().find(t => t.name === it.kitab);
-  const kn = k ? k.babs.reduce((s, b) => s + b.items.length, 0) : 0;
-  const kr = k ? k.babs.reduce((s, b) => s + b.items.filter(x => st.bits[x.row]).length, 0) : 0;
-  const nav = [];
-  if (data[i - 1]) nav.push({ text: '→ السابقة', callback_data: 'rn:' + data[i - 1].row });
-  if (data[i + 1]) nav.push({ text: 'التالية ←', callback_data: 'rn:' + data[i + 1].row });
-  const head = '📖 ' + askAr_(i + 1) + ' / ' + askAr_(data.length) + '   •   ' + it.kitab + ': ' + rdBar_(kr, kn) + '\n\n';
-  askApi_('sendMessage', { chat_id: chat, text: (head + askFaidaText_(it)).slice(0, 4096), disable_web_page_preview: true,
-    reply_markup: { inline_keyboard: [nav,
-      [{ text: '🖼️ صورة', callback_data: 'c:' + it.row }, { text: '📄 PDF', callback_data: 'pm:' + it.row }, { text: '🔊 استمع', callback_data: 'v:' + it.row }],
-      [{ text: '📍 أين وقفت', callback_data: 'rw' }]].filter(r => r.length) } });
-}
-
-function rdBar_(n, total) {
-  if (!total) return '';
-  const f = Math.round(n * 10 / total);
-  return '▰'.repeat(f) + '▱'.repeat(10 - f) + ' ' + askAr_(Math.round(n * 100 / total)) + '٪';
-}
-
-function askReadProgress_(chat) {
-  const st = rdGet_(chat);
-  const lines = askTree_().map(k => {
-    const n = k.babs.reduce((s, b) => s + b.items.length, 0), r = k.babs.reduce((s, b) => s + b.items.filter(x => st.bits[x.row]).length, 0);
-    return (r === n ? '✅ ' : '📗 ') + k.name + '\n' + rdBar_(r, n) + '  (' + askAr_(r) + ' من ' + askAr_(n) + ')';
-  });
-  askApi_('sendMessage', { chat_id: chat, text: '📊 تقدّمك في «السلسبيل في شرح الدليل»\n\n' + lines.join('\n\n'),
-    reply_markup: { inline_keyboard: [[{ text: '📍 أين وقفت', callback_data: 'rw' }]] } });
-}
-
-function askReadKitabs_(chat, mid) {
-  const kb = askTree_().map((k, i) => [{ text: '📗 ' + k.name, callback_data: 'rs:' + i }]);
-  askMenu_(chat, mid, '📚 من أي كتاب تبدأ القراءة؟', kb);
 }
 
 /* ================== صفحة «اسأل السلسبيل» العامة ================== */
