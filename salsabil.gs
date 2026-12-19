@@ -768,7 +768,8 @@ function aiTest() {
 }
 
 /* ================== بطاقة المسألة المصوّرة (لحالات الواتساب) ================== */
-const CARD_VER = 'c4';
+const CARD_VER = 'c5';
+const CARD_AUTHOR = 'أ. د. الشيخ سعد بن تركي الخثلان';
 const CARD_C = { bg: '#0f3d2e', gold: '#d4af37', cream: '#fbf7ec', ink: '#1f2a24', green: '#14573f', gray: '#5b6b62', soft: '#cfe3d8' };
 
 function askCard_(chat, row) {
@@ -1011,12 +1012,14 @@ function cardMake_(it) {
 
   const m = 22 * k;
   shape(sid + 'f', 'RECTANGLE', 10 * k, 10 * k, W - 20 * k, H - 20 * k); fill(sid + 'f', null, CARD_C.gold);
-  shape(sid + 'h', 'TEXT_BOX', m, 22 * k, W - 2 * m, 36 * k); fill(sid + 'h', null, null, 'MIDDLE');
+  shape(sid + 'h', 'TEXT_BOX', m, 16 * k, W - 2 * m, 32 * k); fill(sid + 'h', null, null, 'MIDDLE');
   text(sid + 'h', [{ t: 'السلسبيل في شرح الدليل' }], 16 * k, CARD_C.gold, true, true, 75);
-  shape(sid + 's', 'TEXT_BOX', m, 56 * k, W - 2 * m, 26 * k); fill(sid + 's', null, null, 'MIDDLE');
-  text(sid + 's', [{ t: p.sub }], 11 * k, CARD_C.soft, false, true, 75);
-  const tl = p.title.length, tSize = (tl < 28 ? 25 : tl < 50 ? 21 : tl < 80 ? 18 : 15.5) * k;
-  shape(sid + 't', 'TEXT_BOX', m, 82 * k, W - 2 * m, 88 * k); fill(sid + 't', null, null, 'MIDDLE');
+  shape(sid + 'a', 'TEXT_BOX', m, 44 * k, W - 2 * m, 22 * k); fill(sid + 'a', null, null, 'MIDDLE');
+  text(sid + 'a', [{ t: CARD_AUTHOR }], 11.5 * k, '#e8c766', false, true, 75);
+  shape(sid + 's', 'TEXT_BOX', m, 66 * k, W - 2 * m, 22 * k); fill(sid + 's', null, null, 'MIDDLE');
+  text(sid + 's', [{ t: p.sub }], 10.5 * k, CARD_C.soft, false, true, 75);
+  const tl = p.title.length, tSize = (tl < 28 ? 24 : tl < 50 ? 20 : tl < 80 ? 17 : 15) * k;
+  shape(sid + 't', 'TEXT_BOX', m, 90 * k, W - 2 * m, 82 * k); fill(sid + 't', null, null, 'MIDDLE');
   text(sid + 't', [{ t: p.title }], tSize, '#ffffff', true, true, 68);
 
   const top = 178 * k, foot = 52 * k;
