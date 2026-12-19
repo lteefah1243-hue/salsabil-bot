@@ -214,7 +214,8 @@ function doPost(e) {
 /* ---------- الرسائل النصية ---------- */
 function askHandleText_(m) {
   const chat = m.chat.id;
-  const q = String(m.text).trim();
+  let q = String(m.text).trim();
+  if (/^\/\s*[A-Za-z]/.test(q)) q = q.replace(/^\/\s*/, '/').replace(/^\/[A-Za-z_]+/, c => c.toLowerCase()).replace(/@\w+bot\b/i, '');   // /Start و / start ← /start
   if (/^\/start [mw]\d*$/.test(q)) return bmStart_(m, q.split(' ')[1]);
   if (q === '/start' || q === '/help' || q === ASK_BTN.help) return askWelcome_(chat);
   if (q === '/buttons' && String(chat) === ADMIN_CHAT) return bmBackfill_(chat);
