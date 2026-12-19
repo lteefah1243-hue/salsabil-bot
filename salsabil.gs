@@ -1304,7 +1304,7 @@ function pdfTest() {
 }
 
 /* ================== الصوت: كلّمه ويكلّمك، والاستماع للمسائل ================== */
-const TTS_VER = 't1';
+const TTS_VER = 't2';
 
 /* سؤال صوتي: يُفرَّغ نصًّا ثم يُجاب عنه نصًّا وصوتًا */
 function askVoice_(m) {
@@ -1400,7 +1400,8 @@ function ttsMake_(text, style) {
   const key = PropertiesService.getScriptProperties().getProperty('GEMINI_KEY');
   if (!key) throw new Error('لم يُضبط GEMINI_KEY');
   const voice = PropertiesService.getScriptProperties().getProperty('TTS_VOICE') || 'Charon';
-  const body = { contents: [{ parts: [{ text: (style ? style + '\n\n' : '') + text }] }],
+  // يُرسل النص وحده؛ لأن نموذج الصوت قد يقرأ التعليمات نفسها بصوت مسموع
+  const body = { contents: [{ parts: [{ text: text }] }],
                  generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } } };
   let lastErr = '';
   for (const model of ttsModels_()) {
