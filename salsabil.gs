@@ -218,6 +218,11 @@ function askHandleText_(m) {
   if (/^\/start [mw]\d*$/.test(q)) return bmStart_(m, q.split(' ')[1]);
   if (q === '/start' || q === '/help' || q === ASK_BTN.help) return askWelcome_(chat);
   if (q === '/buttons' && String(chat) === ADMIN_CHAT) return bmBackfill_(chat);
+  if (q === '/menu' && String(chat) === ADMIN_CHAT) {
+    askApi_('setMyCommands', { commands: [{ command: 'start', description: 'طريقة الاستعمال' }, { command: 'ask', description: 'اسأل بسؤالك كاملًا' },
+      { command: 'index', description: 'فهرس الكتب والأبواب' }, { command: 'hadith', description: 'فهرس الأحاديث' }, { command: 'quiz', description: 'اختبرني' }] });
+    return askSend_(chat, '✅ حُدّثت قائمة الأوامر.');
+  }
   if (q === '/pinwhere' && String(chat) === ADMIN_CHAT) return bmPin_(chat);
   if (q === '/index' || q === ASK_BTN.idx) return askShowKitabs_(chat);
   if (q === '/random' || q === ASK_BTN.rnd) {
@@ -301,19 +306,15 @@ function askWelcome_(chat) {
       'أمثلة: المسح على الجوارب • نواقض الوضوء • صلاة المسافر • زكاة الحلي\n\n' +
       ASK_BTN.ai + ': اكتب سؤالك كاملًا بحالتك وتفاصيلها، فأجيبك من الكتاب\n' +
       '🎙️ أرسل سؤالك رسالةً صوتية، فأجيبك صوتًا ونصًّا\n' +
-      ASK_BTN.season + ': مسائل الموسم الحالي (الشتاء، رمضان، الحج…)\n' +
-      ASK_BTN.khilaf + ': المسائل التي رجّح فيها المؤلف خلاف المذهب\n' +
       ASK_BTN.hadith + ': أحاديث الكتاب مرتبة بمصادرها، أو اكتب: حديث + كلمات منه\n' +
-      ASK_BTN.weather + ': مسائل المطر والبرد في مدينتك كل صباح\n' +
       ASK_BTN.idx + ': تصفح الكتب والأبواب\n' +
       '🖼️ تحت كل مسألة زر يصنع منها صورة جميلة لحالات الواتساب\n' +
       '📄 ملف PDF منسّق للمسألة أو الباب أو الكتاب (من الفهرس)\n' +
       ASK_BTN.quiz + ': سؤال اختبار من مسائل الكتاب\n' +
-      ASK_BTN.rnd + ': فائدة مختارة\n\n' +
+      '\n' +
       '💡 تستطيع البحث من أي محادثة: اكتب معرّف البوت ثم المسألة، وأرسل الفائدة لمن تشاء.\n\n' +
       'قناة الفوائد اليومية: @salsabil_fawaid',
-    reply_markup: { keyboard: [[{ text: ASK_BTN.ai }], [{ text: ASK_BTN.idx }, { text: ASK_BTN.season }], [{ text: ASK_BTN.khilaf }, { text: ASK_BTN.hadith }],
-                               [{ text: ASK_BTN.weather }, { text: ASK_BTN.quiz }], [{ text: ASK_BTN.rnd }, { text: ASK_BTN.help }]],
+    reply_markup: { keyboard: [[{ text: ASK_BTN.ai }], [{ text: ASK_BTN.idx }, { text: ASK_BTN.hadith }], [{ text: ASK_BTN.quiz }, { text: ASK_BTN.help }]],
                     resize_keyboard: true, is_persistent: true }
   });
 }
@@ -601,10 +602,9 @@ function askSetWebhook() {
   askApi_('setMyCommands', { commands: [
     { command: 'start', description: 'طريقة الاستعمال' },
     { command: 'ask', description: 'اسأل بسؤالك كاملًا' },
-    { command: 'season', description: 'مسائل الموسم' },
+    { command: 'hadith', description: 'فهرس الأحاديث' },
     { command: 'index', description: 'فهرس الكتب والأبواب' },
-    { command: 'quiz', description: 'اختبرني' },
-    { command: 'random', description: 'فائدة عشوائية' }
+    { command: 'quiz', description: 'اختبرني' }
   ] });
   askApi_('setMyDescription', { description: 'ابحث في مسائل «السلسبيل في شرح الدليل»: الأقوال وأدلتها والترجيح، وتصفح الفهرس، واختبر نفسك.' });
   askLogSheet_();
