@@ -218,7 +218,7 @@ function askHandleText_(m) {
   if (/^\/\s*[A-Za-z]/.test(q)) q = q.replace(/^\/\s*/, '/').replace(/^\/[A-Za-z_]+/, c => c.toLowerCase()).replace(/@\w+bot\b/i, '');   // /Start و / start ← /start
   if (/^\/start [mw]\d*$/.test(q)) return bmStart_(m, q.split(' ')[1]);
   if (q === '/start' || q === '/help' || q === ASK_BTN.help) return askWelcome_(chat);
-  if ((q === '/buttons' || q === '/buttons reset') && String(chat) === ADMIN_CHAT) return bmBackfill_(chat, q === '/buttons reset');
+  if (/^\/buttons(\s*_?\s*reset)?$/.test(q) && String(chat) === ADMIN_CHAT) return bmBackfill_(chat, /reset/.test(q));
   if (q === '/menu' && String(chat) === ADMIN_CHAT) {
     askApi_('setMyCommands', { commands: [{ command: 'start', description: 'طريقة الاستعمال' }, { command: 'ask', description: 'اسأل بسؤالك كاملًا' },
       { command: 'index', description: 'فهرس الكتب والأبواب' }, { command: 'hadith', description: 'فهرس الأحاديث' }, { command: 'quiz', description: 'اختبرني' }] });
