@@ -768,7 +768,7 @@ function aiTest() {
 }
 
 /* ================== بطاقة المسألة المصوّرة (لحالات الواتساب) ================== */
-const CARD_VER = 'c3';
+const CARD_VER = 'c4';
 const CARD_C = { bg: '#0f3d2e', gold: '#d4af37', cream: '#fbf7ec', ink: '#1f2a24', green: '#14573f', gray: '#5b6b62', soft: '#cfe3d8' };
 
 function askCard_(chat, row) {
@@ -821,50 +821,97 @@ function cardCut_(s, n) {
   return cut.replace(/\(\s*[٠-٩]*$/, '');
 }
 
-/* يستخرج من نص المسألة: الأقوال (مع دليل مختصر) والترجيح، أو الخلاصة إن لم يكن فيها خلاف */
+/* يستخرج من نص المسألة كل شيء: الأقوال وكل أدلتها، والترجيح وسببه، والحواشي */
 function cardParts_(it) {
   const all = it.text.split('\n');
   const sep = all.findIndex(l => /^ـ{3,}/.test(l.trim()));
   const lines = (sep === -1 ? all : all.slice(0, sep)).map(l => l.replace(/\s+$/, ''));
   const page = cardClean_((all.find(l => l.startsWith('📖')) || '').replace('📖', ''));
-  const segs = [];
-  let tarjih = null;
   const qIdx = lines.map((l, i) => l.startsWith('🔹 القول') ? i : -1).filter(i => i >= 0);
-  if (qIdx.length) {
-    const items = qIdx.map((qi, k) => {
-      const m = lines[qi].match(/^🔹\s*(القول [^:]+):\s*(.*)$/) || [null, 'قول', lines[qi]];
-      const end = k + 1 < qIdx.length ? qIdx[k + 1] : lines.length;
-      const ev = lines.slice(qi + 1, end).find(l => /^\s*-\s+/.test(l));
-      return { label: cardClean_(m[1]) + ': ', text: m[2], ev: ev ? ev.replace(/^\s*-\s+/, '') : '' };
-    });
-    const qLen = qIdx.length > 3 ? 110 : 160;
-    const withEv = items.length <= 3 && items.reduce((s, x) => s + Math.min(x.text.length, qLen), 0) < 420;
-    items.forEach((x, i) => {
-      segs.push({ t: x.label, b: true, c: CARD_C.green });
-      segs.push({ t: cardCut_(x.text, qLen) });
-      if (withEv && x.ev) { segs.push({ t: '\nالدليل: ', b: true, c: CARD_C.gray }); segs.push({ t: cardCut_(x.ev, 110), c: CARD_C.gray }); }
-      if (i < items.length - 1) segs.push({ t: '\n' });
-    });
-    const ti = lines.findIndex(l => l.startsWith('⚖️'));
-    if (ti >= 0) {
-      tarjih = cardCut_(lines[ti].replace(/^⚖️\s*الترجيح:\s*/, ''), 130);
-      const why = lines.slice(ti + 1).find(l => l.startsWith('سببه'));
-      if (why && tarjih.length < 90) tarjih += '\n' + cardCut_(why, 115);
-    }
-  } else {
-    const ti = lines.findIndex(l => l.trim().startsWith('✦'));
-    const body = lines.slice(ti + 1).filter(l => l.trim() && !l.startsWith('📖') && !l.startsWith('📌')).join(' ');
-    segs.push({ t: cardCut_(body, 620) });
+  const ti = lines.findIndex(l => l.startsWith('⚖️'));
+  const qs = qIdx.map((qi, k) => {
+    const m = lines[qi].match(/^🔹\s*(القول [^:]+):\s*(.*)$/) || [null, 'قول', lines[qi]];
+    let end = k + 1 < qIdx.length ? qIdx[k + 1] : lines.length;
+    if (ti > qi && ti < end) end = ti;
+    const evs = lines.slice(qi + 1, end).filter(l => /^\s*-\s+/.test(l)).map(l => l.replace(/^\s*-\s+/, ''));
+    return { label: cardClean_(m[1]) + ': ', text: m[2], evs };
+  });
+  let tarjih = '';
+  if (ti >= 0) {
+    tarjih = lines[ti].replace(/^⚖️\s*الترجيح:\s*/, '');
+    const why = lines.slice(ti + 1).filter(l => /^سببه/.test(l.trim()));
+    if (why.length) tarjih += '\n' + why.join(' ');
   }
-  // التوثيق: الحواشي التي وردت أرقامها في النص المعروض فقط
+  let prose = '';
+  if (!qs.length) {
+    const t0 = lines.findIndex(l => l.trim().startsWith('✦'));
+    prose = lines.slice(t0 + 1).filter(l => l.trim() && !l.startsWith('📖') && !l.startsWith('📌')).join(' ');
+  }
   const notes = {};
   if (sep !== -1) all.slice(sep + 1).forEach(l => {
     const m = l.trim().match(/^\(([٠-٩]+)\)\s*(.+)$/);
     if (m) notes[m[1]] = cardClean_(m[2], true);
   });
-  const shown = p_refs_(segs.map(x => x.t).join(' ') + ' ' + (tarjih || ''));
-  const foot = shown.filter(n => notes[n]).map(n => '(' + n + ') ' + notes[n]).join('  ');
-  return { title: cardClean_(it.title), sub: it.kitab + ' — ' + cardClean_(it.bab), segs, tarjih, page, foot };
+  return { title: cardClean_(it.title), sub: it.kitab + ' — ' + cardClean_(it.bab), qs, tarjih, prose, notes, page };
+}
+
+/* يبني نص البطاقة بدرجة تفصيل معينة: ٠ = كل شيء، وكلما زادت الدرجة اختُصر */
+function cardBuild_(p, lvl) {
+  const cut = (t, n) => n ? cardCut_(t, n) : cardClean_(t, true);
+  const qCut = [0, 0, 0, 260, 160][lvl], evMode = ['all', 'first', 'none', 'none', 'none'][lvl];
+  const segs = [];
+  if (p.qs.length) {
+    p.qs.forEach((x, i) => {
+      segs.push({ t: x.label, b: true, c: CARD_C.green });
+      segs.push({ t: cut(x.text, qCut) });
+      const evs = evMode === 'all' ? x.evs : evMode === 'first' ? x.evs.slice(0, 1) : [];
+      evs.forEach((e, j) => {
+        segs.push({ t: j === 0 ? '\nالدليل: ' : '\n• ', b: true, c: CARD_C.gray });
+        segs.push({ t: cut(e, evMode === 'first' ? 220 : 0), c: CARD_C.gray });
+      });
+      if (i < p.qs.length - 1) segs.push({ t: '\n' });
+    });
+  } else {
+    segs.push({ t: cut(p.prose, [0, 0, 900, 700, 520][lvl]) });
+  }
+  const tarjih = p.tarjih ? cut(p.tarjih, [0, 0, 0, 220, 160][lvl]) : '';
+  const shown = p_refs_(segs.map(x => x.t).join(' ') + ' ' + tarjih);
+  const foot = shown.filter(n => p.notes[n]).map(n => '(' + n + ') ' + p.notes[n]).join('  ');
+  return { segs, tarjih, foot };
+}
+
+/* عدد الأسطر التقديري لنص بخط أميري في عرض معين */
+function cardLines_(txt, size, w) {
+  const per = Math.max(8, Math.floor((w - 16) / (size * 0.43)));
+  return String(txt).split('\n').reduce((s, para) => s + Math.max(1, Math.ceil(para.length / per)), 0);
+}
+
+/* تخطيط البطاقة كاملًا (بمقاس ٤٠٥×٧٢٠): يختار أقل اختصار يتسع كله، ويصغّر الخط عند الحاجة */
+function cardLayout_(p) {
+  const W = 405, H = 720, m = 22, w = W - 2 * m, top = 178, bottom = H - 52 - 8;
+  let best = null;
+  for (let lvl = 0; lvl <= 4; lvl++) {
+    const c = cardBuild_(p, lvl);
+    // التوثيق
+    let fSize = 9, foot = c.foot, fL = foot ? cardLines_('التوثيق: ' + foot, fSize, w) : 0;
+    if (fL > 8) { fSize = 8; fL = cardLines_('التوثيق: ' + foot, fSize, w); }
+    if (fL > 12) { const per = Math.floor((w - 16) / (fSize * 0.43)); foot = foot.slice(0, per * 12 - 20).replace(/\s\S*$/, '') + '…'; fL = 12; }
+    const fH = fL ? fL * fSize * 1.55 + 22 : 0;
+    // الترجيح
+    let tSize = 0, tarH = 0;
+    if (c.tarjih) {
+      for (tSize = 15; tSize >= 9.5; tSize -= 0.5) { tarH = cardLines_('الراجح: ' + c.tarjih, tSize, w) * tSize * 1.55 + 24; if (tarH <= 150) break; }
+      tarH = Math.max(tarH, 60);
+    }
+    // المتن
+    const bodyH = bottom - top - (tarH ? tarH + 10 : 0) - (fH ? fH + 6 : 0) - 6;
+    const txt = c.segs.map(x => x.t).join('');
+    let bSize = 0;
+    for (let sz = 21; sz >= 9; sz -= 0.5) if (cardLines_(txt, sz, w) * sz * 1.62 <= (bodyH - 16) * 0.92) { bSize = sz; break; }
+    best = { lvl, segs: c.segs, tarjih: c.tarjih, foot, fSize, fH, tSize, tarH, bodyH, bSize: bSize || 9 };
+    if (bSize) break;
+  }
+  return best;
 }
 
 function p_refs_(txt) {
@@ -973,23 +1020,17 @@ function cardMake_(it) {
   text(sid + 't', [{ t: p.title }], tSize, '#ffffff', true, true, 68);
 
   const top = 178 * k, foot = 52 * k;
-  // صندوق التوثيق أسفل البطاقة
-  const fSize = 9.5, fPer = Math.floor((W / k - 2 * 22 - 16) / (fSize * 0.43));
-  if (p.foot && p.foot.length + 9 > fPer * 6) p.foot = p.foot.slice(0, fPer * 6 - 12).replace(/\s\S*$/, '') + '…';
-  const fLines = p.foot ? Math.ceil((p.foot.length + 9) / fPer) : 0;
-  const fH = fLines ? (fLines * fSize * 1.55 + 26) * k : 0;
-  const tarH = p.tarjih ? (p.tarjih.length > 110 ? 104 : 80) * k : 0;
-  const bodyH = H - top - foot - (tarH ? tarH + 10 * k : 0) - (fH ? fH + 6 * k : 0) - 14 * k;
-  const bSize = cardFit_(p.segs.map(x => x.t).join(''), (W - 2 * m) / k, bodyH / k, 1.62, 11, 21) * k;
+  const L = cardLayout_(p);                    // مقاسات أساسها ٤٠٥، تُضرب في k
+  const bodyH = L.bodyH * k, tarH = L.tarH * k, fH = L.fH * k;
   shape(sid + 'b', 'ROUND_RECTANGLE', m, top, W - 2 * m, bodyH); fill(sid + 'b', CARD_C.cream, null, 'MIDDLE');
-  text(sid + 'b', p.segs, bSize, CARD_C.ink, false, false, 102);
-  if (p.tarjih) {
+  text(sid + 'b', L.segs, L.bSize * k, CARD_C.ink, false, false, 102);
+  if (L.tarjih) {
     shape(sid + 'r', 'ROUND_RECTANGLE', m, top + bodyH + 10 * k, W - 2 * m, tarH); fill(sid + 'r', CARD_C.gold, null, 'MIDDLE');
-    text(sid + 'r', [{ t: 'الراجح: ', b: true, c: CARD_C.bg }, { t: p.tarjih }], cardFit_('الراجح: ' + p.tarjih, (W - 2 * m) / k, tarH / k, 1.55, 11, 16) * k, CARD_C.ink, false, false, 98);
+    text(sid + 'r', [{ t: 'الراجح: ', b: true, c: CARD_C.bg }, { t: L.tarjih }], L.tSize * k, CARD_C.ink, false, false, 98);
   }
   if (fH) {
     shape(sid + 'n', 'TEXT_BOX', m, H - foot - 8 * k - fH, W - 2 * m, fH); fill(sid + 'n', null, null, 'TOP');
-    text(sid + 'n', [{ t: 'التوثيق: ', b: true, c: CARD_C.gold }, { t: p.foot }], fSize * k, CARD_C.soft, false, false, 95);
+    text(sid + 'n', [{ t: 'التوثيق: ', b: true, c: CARD_C.gold }, { t: L.foot }], L.fSize * k, CARD_C.soft, false, false, 95);
   }
   shape(sid + 'o', 'TEXT_BOX', m, H - foot - 6 * k, W - 2 * m, foot - 4 * k); fill(sid + 'o', null, null, 'MIDDLE');
   text(sid + 'o', [{ t: (p.page ? p.page + '   •   ' : '') + 'للسؤال: @' + (askBotName_() || 'salsabil_ask_bot') }], 11 * k, CARD_C.soft, false, true, 75);
