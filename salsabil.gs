@@ -66,7 +66,7 @@ function postBatch() {
       const kitab = kitabOf(r);
       const msg = '🌿 فائدة اليوم (' + arabicDigits_(r - 2) + ') من «السلسبيل في شرح الدليل» — ' + kitab + '\n'
                 + text + '\n\n' + hashtag_(bab);
-      const id = sendTelegram_(CHANNEL, msg, 'plain');
+      const id = sendTelegram_(CHANNEL, msg, 'plain', bmMarkup_(r));
       sh.getRange(r, 3).setValue(id);
       data[r - 1][2] = id;
       SpreadsheetApp.flush();
@@ -151,11 +151,12 @@ function sendChunks_(head, lines, foot, contHead) {
   return first;
 }
 
-function sendTelegram_(chat, text, mode) {
+function sendTelegram_(chat, text, mode, markup) {
   const token = PropertiesService.getScriptProperties().getProperty('BOT_TOKEN');
   if (!token) throw new Error('لم يُضبط BOT_TOKEN في خصائص النص البرمجي');
   const payload = { chat_id: chat, text: text, disable_web_page_preview: true };
   if (mode === 'html') payload.parse_mode = 'HTML';
+  if (markup) payload.reply_markup = markup;
   const res = UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/sendMessage', {
     method: 'post', contentType: 'application/json',
     payload: JSON.stringify(payload), muteHttpExceptions: true
@@ -214,7 +215,10 @@ function doPost(e) {
 function askHandleText_(m) {
   const chat = m.chat.id;
   const q = String(m.text).trim();
+  if (/^\/start [mw]\d*$/.test(q)) return bmStart_(m, q.split(' ')[1]);
   if (q === '/start' || q === '/help' || q === ASK_BTN.help) return askWelcome_(chat);
+  if (q === '/buttons' && String(chat) === ADMIN_CHAT) return bmBackfill_(chat);
+  if (q === '/pinwhere' && String(chat) === ADMIN_CHAT) return bmPin_(chat);
   if (q === '/index' || q === ASK_BTN.idx) return askShowKitabs_(chat);
   if (q === '/random' || q === ASK_BTN.rnd) {
     const d = askData_();
@@ -1760,6 +1764,87 @@ function askHadithSearch_(chat, q) {
   if (!hits.length) return askSend_(chat, 'لم أجد حديثًا فيه «' + q + '» في أحاديث الكتاب.');
   askApi_('sendMessage', { chat_id: chat, text: '📜 أحاديث فيها «' + q + '»:',
     reply_markup: { inline_keyboard: hits.map(o => [{ text: '«' + o.x.h.slice(0, 55) + (o.x.h.length > 55 ? '…' : '') + '»', callback_data: 'hi:' + o.i }]) } });
+}
+
+/* ================== أين وقفت في قناة الفوائد ==================
+ * تحت كل فائدة في القناة زرّان: «احفظ مكاني هنا» و«أين وقفت؟».
+ * القناة لا تحفظ مكان كل قارئ، فيحفظه البوت بصمت ثم يرجعك إلى الفائدة في القناة.
+ */
+const BM_SHEET = 'مكان القراءة';
+const BM_BOT = 'salsabil_ask_bot';
+
+function bmMarkup_(row) {
+  return { inline_keyboard: [[
+    { text: '📍 احفظ مكاني هنا', url: 'https://t.me/' + BM_BOT + '?start=m' + row },
+    { text: '📖 أين وقفت؟', url: 'https://t.me/' + BM_BOT + '?start=w' }]] };
+}
+
+function bmSheet_() {
+  const ss = SpreadsheetApp.openById(SHEET_ID);
+  let sh = ss.getSheetByName(BM_SHEET);
+  if (!sh) { sh = ss.insertSheet(BM_SHEET); sh.appendRow(['المستخدم', 'الصف', 'التاريخ']); sh.hideSheet(); }
+  return sh;
+}
+function bmGet_(chat) {
+  const v = bmSheet_().getDataRange().getValues();
+  for (let i = 1; i < v.length; i++) if (String(v[i][0]) === String(chat)) return { i: i + 1, row: Number(v[i][1]) || 0 };
+  return { i: 0, row: 0 };
+}
+
+function bmStart_(m, arg) {
+  const chat = m.chat.id;
+  const data = askData_();
+  const link = it => /^\d+$/.test(it.msg) ? 'https://t.me/' + CHANNEL.replace('@', '') + '/' + it.msg : '';
+  if (arg[0] === 'm') {
+    const row = Number(arg.slice(1)), it = data.find(x => x.row === row);
+    if (!it) return askSend_(chat, 'لم أجد هذه الفائدة.');
+    const st = bmGet_(chat), sh = bmSheet_(), rec = [String(chat), row, new Date()];
+    if (st.i) sh.getRange(st.i, 1, 1, 3).setValues([rec]); else sh.appendRow(rec);
+    const kb = link(it) ? [[{ text: '↩️ ارجع إلى القناة', url: link(it) }]] : [];
+    return askApi_('sendMessage', { chat_id: chat, text: '📍 حفظتُ مكانك عند الفائدة (' + askAr_(row - 2) + '):\n«' + it.title + '»\n\nمتى رجعت إلى القناة اضغط «📖 أين وقفت؟» تحت أي فائدة، فأوصلك إلى هنا.', reply_markup: { inline_keyboard: kb } });
+  }
+  const st = bmGet_(chat);
+  const i = data.findIndex(x => x.row === st.row);
+  if (i === -1) return askSend_(chat, '📖 لم تحفظ مكانًا بعد.\nفي قناة الفوائد اضغط «📍 احفظ مكاني هنا» تحت آخر فائدة قرأتها، فأحفظها لك.');
+  const it = data[i], nx = data.slice(i + 1).find(x => /^\d+$/.test(x.msg));
+  const kb = [];
+  if (link(it)) kb.push([{ text: '📍 الفائدة التي وقفت عندها', url: link(it) }]);
+  if (nx) kb.push([{ text: '▶️ أكمل من التي بعدها', url: link(nx) }]);
+  const posted = data.filter(x => /^\d+$/.test(x.msg)).length;
+  const done = data.slice(0, i + 1).filter(x => /^\d+$/.test(x.msg)).length;
+  askApi_('sendMessage', { chat_id: chat, text: '📖 وقفتَ عند الفائدة (' + askAr_(it.row - 2) + '):\n«' + it.title + '»\n' + it.kitab + ' — ' + it.bab +
+    '\n\nقرأتَ ' + askAr_(done) + ' من ' + askAr_(posted) + ' فائدة نُشرت في القناة' + (posted > done ? '، وبقي لك ' + askAr_(posted - done) + '.' : '، وأنت على آخرها 🌿'),
+    reply_markup: { inline_keyboard: kb } });
+}
+
+/* للمشرف: يضيف الزرين إلى الفوائد التي نُشرت قبل هذه الميزة (على دفعات) */
+function bmBackfill_(chat) {
+  const props = PropertiesService.getScriptProperties();
+  const token = props.getProperty('BOT_TOKEN');
+  const from = Number(props.getProperty('bm_fill') || 0);
+  const list = askData_().filter(x => /^\d+$/.test(x.msg) && x.row > from);
+  const t0 = Date.now();
+  let n = 0, last = from;
+  for (const it of list) {
+    if (Date.now() - t0 > 240000) break;
+    UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/editMessageReplyMarkup', { method: 'post', contentType: 'application/json',
+      payload: JSON.stringify({ chat_id: CHANNEL, message_id: Number(it.msg), reply_markup: bmMarkup_(it.row) }), muteHttpExceptions: true });
+    last = it.row; n++;
+    Utilities.sleep(120);
+  }
+  props.setProperty('bm_fill', String(last));
+  const left = list.length - n;
+  askSend_(chat, '✅ أُضيف الزران إلى ' + askAr_(n) + ' فائدة.' + (left > 0 ? '\nبقي ' + askAr_(left) + '؛ أرسل /buttons مرة أخرى.' : '\nاكتملت كل الفوائد المنشورة.'));
+}
+
+/* للمشرف: رسالة ثابتة في القناة «أين وقفت؟» */
+function bmPin_(chat) {
+  const id = sendTelegram_(CHANNEL, '📖 أين وقفت في قراءة الفوائد؟\n\nتحت كل فائدة زر «📍 احفظ مكاني هنا»؛ اضغطه عند آخر فائدة تقرؤها.\nومتى رجعت فاضغط الزر بالأسفل، فأوصلك إلى حيث وقفت.', 'plain',
+    { inline_keyboard: [[{ text: '📖 أين وقفت؟', url: 'https://t.me/' + BM_BOT + '?start=w' }]] });
+  const token = PropertiesService.getScriptProperties().getProperty('BOT_TOKEN');
+  const r = JSON.parse(UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/pinChatMessage', { method: 'post', contentType: 'application/json',
+    payload: JSON.stringify({ chat_id: CHANNEL, message_id: id, disable_notification: true }), muteHttpExceptions: true }).getContentText());
+  askSend_(chat, r.ok ? '✅ نُشرت رسالة «أين وقفت؟» وثُبّتت في القناة.' : '✅ نُشرت الرسالة في القناة، لكن تعذّر تثبيتها (' + r.description + '). ثبّتها يدويًّا: https://t.me/' + CHANNEL.replace('@', '') + '/' + id);
 }
 
 /* ================== صفحة «اسأل السلسبيل» العامة ================== */
