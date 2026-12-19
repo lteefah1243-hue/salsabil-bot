@@ -614,6 +614,8 @@ function askSetWebhook() {
 
 /* تجربة من المحرر دون تلجرام */
 function askTest() {
+  // يُستعمل أيضًا مشغّلًا مؤقتًا لإكمال إضافة أزرار القناة تلقائيًّا
+  if (PropertiesService.getScriptProperties().getProperty('bm_job')) return bmBackfill_(ADMIN_CHAT, false, true);
   const d = askData_();
   console.log(askSearch_(d, 'المسح على الجوارب').map(x => x.s + ' | ' + x.item.title).join('\n'));
   console.log(JSON.stringify(askQuizOf_(d.find(x => askQuizOf_(x)))));
@@ -1819,7 +1821,7 @@ function bmStart_(m, arg) {
 }
 
 /* للمشرف: يضيف الزرين إلى الفوائد التي نُشرت قبل هذه الميزة (على دفعات) */
-function bmBackfill_(chat, reset) {
+function bmBackfill_(chat, reset, auto) {
   const props = PropertiesService.getScriptProperties();
   const token = props.getProperty('BOT_TOKEN');
   if (reset) props.deleteProperty('bm_fill');
@@ -1828,23 +1830,27 @@ function bmBackfill_(chat, reset) {
   const t0 = Date.now();
   let ok = 0, bad = 0, err = '', last = from;
   for (const it of list) {
-    if (Date.now() - t0 > 240000) break;
+    if (Date.now() - t0 > 270000) break;
     const j = JSON.parse(UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/editMessageReplyMarkup', { method: 'post', contentType: 'application/json',
       payload: JSON.stringify({ chat_id: CHANNEL, message_id: Number(it.msg), reply_markup: bmMarkup_(it.row) }), muteHttpExceptions: true }).getContentText());
-    if (j.ok || /not modified/i.test(j.description || '')) ok++;
-    else {
-      bad++; if (!err) err = j.description;
-      if (j.error_code === 429) { Utilities.sleep(((j.parameters && j.parameters.retry_after) || 5) * 1000); continue; }
-      if (bad >= 5 && ok === 0) break;            // خطأ ثابت: نتوقف ونخبر
-    }
+    if (j.ok || /not modified|not found/i.test(j.description || '')) ok++;
+    else if (j.error_code === 429) { Utilities.sleep(Math.min(60, (j.parameters && j.parameters.retry_after) || 10) * 1000 + 500); continue; }
+    else { bad++; if (!err) err = j.description; if (bad >= 5 && ok === 0) break; }
     last = it.row;
-    Utilities.sleep(150);
+    Utilities.sleep(3200);                         // تيليجرام يسمح بنحو ٢٠ تعديلًا في الدقيقة للقناة
   }
   if (ok) props.setProperty('bm_fill', String(last));
   const left = list.filter(x => x.row > last).length;
-  askSend_(chat, (ok ? '✅ أُضيف الزران إلى ' + askAr_(ok) + ' فائدة.' : '❌ لم يُضف الزران إلى أي فائدة.') +
+  // إكمال تلقائي: مشغّل بعد دقيقة حتى تنتهي كل الفوائد
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'askTest').forEach(t => ScriptApp.deleteTrigger(t));
+  if (left > 0 && ok) {
+    props.setProperty('bm_job', '1');
+    ScriptApp.newTrigger('askTest').timeBased().after(60 * 1000).create();
+  } else props.deleteProperty('bm_job');
+  if (auto && left > 0 && ok) return;              // لا رسائل في الدفعات الوسطى
+  askSend_(chat, (ok ? '✅ أُضيف الزران إلى ' + askAr_(ok) + ' فائدة' + (auto ? ' في الدفعة الأخيرة.' : '.') : '❌ لم يُضف الزران إلى أي فائدة.') +
     (bad ? '\nتعذّر في ' + askAr_(bad) + ': ' + err : '') +
-    (left > 0 && ok ? '\nبقي ' + askAr_(left) + '؛ أرسل /buttons مرة أخرى.' : (ok && !left ? '\nاكتملت كل الفوائد المنشورة.' : '')));
+    (left > 0 && ok ? '\nبقي ' + askAr_(left) + '، وسأكملها تلقائيًّا كل دقيقة حتى تنتهي، وأخبرك.' : (ok && !left ? '\nاكتملت كل الفوائد المنشورة 🌿' : '')));
 }
 
 /* للمشرف: رسالة ثابتة في القناة «أين وقفت؟» */
