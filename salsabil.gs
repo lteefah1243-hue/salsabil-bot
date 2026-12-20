@@ -1355,7 +1355,7 @@ function pdfTest() {
 }
 
 /* ================== الصوت: كلّمه ويكلّمك، والاستماع للمسائل ================== */
-const TTS_VER = 't2';
+const TTS_VER = 't3';
 
 /* سؤال صوتي: يُفرَّغ نصًّا ثم يُجاب عنه نصًّا وصوتًا */
 function askVoice_(m) {
@@ -1501,8 +1501,25 @@ function ttsModels_() {
   return fixed ? [fixed].concat(list.filter(m => m !== fixed)) : list;
 }
 
+/* يبطّئ الإلقاء قليلًا دون تغيير الصوت: يطيل الوقفات بين الجمل والكلمات (TTS_PAUSE، الافتراضي ١٫٧) */
+function ttsStretch_(pcm, rate) {
+  const f = Number(PropertiesService.getScriptProperties().getProperty('TTS_PAUSE') || 1.7);
+  if (!(f > 1)) return pcm;
+  const fb = Math.round(rate / 100) * 2;                 // إطار ١٠ ملّي ثانية بالبايت
+  const out = []; let run = 0;
+  const flush = () => { if (run >= 8) { const extra = Math.round(run * (f - 1)) * fb; for (let k = 0; k < extra; k++) out.push(0); } run = 0; };
+  for (let i = 0; i < pcm.length; i += fb) {
+    let mx = 0; const end = Math.min(i + fb, pcm.length);
+    for (let j = i; j + 1 < end; j += 2) { const v = Math.abs((pcm[j + 1] << 8) | (pcm[j] & 255)); if (v > mx) mx = v; }
+    if (mx < 600) run++; else flush();
+    for (let j = i; j < end; j++) out.push(pcm[j]);
+  }
+  flush();
+  return out;
+}
+
 function pcmToWav_(b64, rate) {
-  const pcm = Utilities.base64Decode(b64);
+  const pcm = ttsStretch_(Utilities.base64Decode(b64), rate);
   const n = pcm.length, h = [];
   const str = s => { for (let i = 0; i < s.length; i++) h.push(s.charCodeAt(i)); };
   const u32 = v => h.push(v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >>> 24) & 255);
@@ -1542,7 +1559,7 @@ function podcastDaily_(rows, data, chat) {
       'البنية: افتتاح قصير «السلام عليكم ورحمة الله وبركاته، وأهلًا بكم في بودكاست السلسبيل»، ثم عرض المسألة سؤالًا، ثم الأقوال بإيجاز مع أبرز دليل لكل قول، ثم ترجيح المؤلف وسببه، ثم فائدة عملية في جملة، ثم ختام قصير يدعو لمتابعة قناة فوائد السلسبيل.',
       'القواعد: اعتمد على النص المعطى وحده، ولا تضف قولًا ولا دليلًا ولا حكمًا من عندك، على منهج أهل السنة والجماعة.',
       'لا تكتب نص أي آية قرآنية، بل أشر إليها فقط، مثل: «واستدلوا بآية من سورة الطلاق».',
-      'لا تذكر أرقام الحواشي ولا التخريج ولا أرقام الصفحات. اكتب نصًّا متصلًا للقراءة فقط، بلا عناوين ولا رموز ولا تنسيق.'
+      'لا تذكر أرقام الحواشي ولا التخريج ولا أرقام الصفحات. اكتب نصًّا متصلًا للقراءة فقط، بلا عناوين ولا رموز ولا تنسيق. واجعل الجمل قصيرة، وأكثر من الفواصل والنقاط ليكون الإلقاء متمهّلًا.'
     ].join('\n'), false).trim();
   const wav = ttsMake_(script, 'اقرأ هذه الحلقة بالعربية الفصحى بصوت هادئ رصين دافئ، بإيقاع متوسط، بلا موسيقى:');
   const token = PropertiesService.getScriptProperties().getProperty('BOT_TOKEN');
