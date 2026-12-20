@@ -238,6 +238,7 @@ function askHandleText_(m) {
   if (CacheService.getScriptCache().get('st_city_' + chat)) return weatherSetCity_(m, q);
   if (/^(حديث|الحديث)\s+\S/.test(q)) return askHadithSearch_(chat, q.replace(/^(حديث|الحديث)\s+/, ''));
   if (q === '/stats' && String(chat) === ADMIN_CHAT) return askStats_(chat);
+  if (q === '/podcast2' && String(chat) === ADMIN_CHAT) { askSend_(chat, '⏳ أجهّز حلقة حوارية تجريبية بصوتين…'); try { podcastDaily_([], null, chat, true); } catch (e) { askSend_(chat, 'خطأ: ' + e.message); } return; }
   if (q === '/podcast' && String(chat) === ADMIN_CHAT) { askSend_(chat, '⏳ أجهّز حلقة تجريبية…'); try { podcastDaily_([], null, chat); } catch (e) { askSend_(chat, 'خطأ: ' + e.message); } return; }
   if (q === '/ask' || q === ASK_BTN.ai) {
     return askSend_(chat, '🤖 اكتب سؤالك كاملًا كما تسأل الشيخ، مثل:\n\n«ولدتُ ولادة قيصرية، ونزلت علامة الطهر بعد الأربعين بثلاثة أيام فاغتسلت، ثم رجع الدم. هل هو استحاضة أو نفاس؟»\n\nوأبحث لك في «السلسبيل في شرح الدليل» وأجيبك منه.');
@@ -1447,13 +1448,17 @@ function tgAudio_(token, chat, audio, caption, title) {
 }
 
 /* Gemini TTS: نص ← ملف WAV */
-function ttsMake_(text, style) {
+function ttsMake_(text, style, speakers) {
   const key = PropertiesService.getScriptProperties().getProperty('GEMINI_KEY');
   if (!key) throw new Error('لم يُضبط GEMINI_KEY');
   const voice = PropertiesService.getScriptProperties().getProperty('TTS_VOICE') || 'Charon';
   // يُرسل النص وحده؛ لأن نموذج الصوت قد يقرأ التعليمات نفسها بصوت مسموع
+  // speakers: {اسم: صوت} للحوار بأكثر من صوت
+  const speech = speakers
+    ? { multiSpeakerVoiceConfig: { speakerVoiceConfigs: Object.keys(speakers).map(n => ({ speaker: n, voiceConfig: { prebuiltVoiceConfig: { voiceName: speakers[n] } } })) } }
+    : { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } };
   const body = { contents: [{ parts: [{ text: text }] }],
-                 generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } } };
+                 generationConfig: { responseModalities: ['AUDIO'], speechConfig: speech } };
   let lastErr = '';
   for (const model of ttsModels_()) {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -1545,14 +1550,15 @@ function morningExtras_(conf, rows, data) {
 }
 
 /* يختار مسألة خلافية من دفعة الصباح، ويكتب لها حلقة قصيرة ويحوّلها إلى صوت في القناة */
-function podcastDaily_(rows, data, chat) {
+function podcastDaily_(rows, data, chat, dialogue) {
+  if (dialogue === undefined) dialogue = PropertiesService.getScriptProperties().getProperty('PODCAST_MODE') === 'حوار';
   if (!PropertiesService.getScriptProperties().getProperty('GEMINI_KEY')) return;
   const all = askData_();
   let pool = (rows || []).map(r => all.find(x => x.row === r)).filter(Boolean);
   if (!pool.length) pool = all.filter(x => /^\d+$/.test(x.msg)).slice(-10);
   const it = pool.find(x => /🔹 القول/.test(x.text)) || pool[0];
   if (!it) return;
-  const script = aiGemini_(
+  const script = dialogue ? podcastDialogue_(it) : aiGemini_(
     'نص المسألة من كتاب «السلسبيل في شرح الدليل»:\n\n' + it.kitab + '\n' + it.text,
     [
       'اكتب نص حلقة صوتية قصيرة اسمها «بودكاست السلسبيل»، تُقرأ في نحو دقيقتين (٢٢٠ إلى ٢٨٠ كلمة)، بالعربية الفصحى الميسرة.',
@@ -1561,12 +1567,33 @@ function podcastDaily_(rows, data, chat) {
       'لا تكتب نص أي آية قرآنية، بل أشر إليها فقط، مثل: «واستدلوا بآية من سورة الطلاق».',
       'لا تذكر أرقام الحواشي ولا التخريج ولا أرقام الصفحات. اكتب نصًّا متصلًا للقراءة فقط، بلا عناوين ولا رموز ولا تنسيق. واجعل الجمل قصيرة، وأكثر من الفواصل والنقاط ليكون الإلقاء متمهّلًا.'
     ].join('\n'), false).trim();
-  const wav = ttsMake_(script, 'اقرأ هذه الحلقة بالعربية الفصحى بصوت هادئ رصين دافئ، بإيقاع متوسط، بلا موسيقى:');
+  const wav = dialogue
+    ? ttsMake_(script, '', { 'المقدم': PropertiesService.getScriptProperties().getProperty('TTS_VOICE_HOST') || 'Iapetus', 'الشارح': PropertiesService.getScriptProperties().getProperty('TTS_VOICE') || 'Charon' })
+    : ttsMake_(script, 'اقرأ هذه الحلقة بالعربية الفصحى بصوت هادئ رصين دافئ، بإيقاع متوسط، بلا موسيقى:');
   const token = PropertiesService.getScriptProperties().getProperty('BOT_TOKEN');
   const link = /^\d+$/.test(it.msg) ? '\n📖 المسألة مكتوبة بأدلتها: https://t.me/salsabil_fawaid/' + it.msg : '';
   const cap = '🎧 بودكاست السلسبيل\n«' + it.title + '»' + link + '\n\n🤖 اسأل السلسبيل: @' + (askBotName_() || 'salsabil_ask_bot') + '\n#بودكاست_السلسبيل';
   const r = tgAudio_(token, chat || CHANNEL, wav, cap, 'بودكاست السلسبيل — ' + it.title);
   if (!r.ok) throw new Error(r.description);
+}
+
+/* نص حلقة حوارية بين «المقدم» و«الشارح» */
+function podcastDialogue_(it) {
+  let t = aiGemini_(
+    'نص المسألة من كتاب «السلسبيل في شرح الدليل»:\n\n' + it.kitab + '\n' + it.text,
+    [
+      'اكتب حوارًا إذاعيًّا قصيرًا لحلقة «بودكاست السلسبيل» بين متحدثَين اثنين فقط: «المقدم» و«الشارح»، يُقرأ في نحو دقيقتين ونصف (٢٨٠ إلى ٣٤٠ كلمة)، بالعربية الفصحى الميسرة.',
+      'كل سطر يبدأ باسم المتحدث ثم نقطتين، هكذا تمامًا: «المقدم: …» أو «الشارح: …»، بلا أي سطر آخر.',
+      'المقدم يفتتح بـ«السلام عليكم ورحمة الله وبركاته، وأهلًا بكم في بودكاست السلسبيل»، ويطرح المسألة سؤالًا بلسان الناس في حياتهم، ثم يسأل عن كل قول، ثم عن ترجيح الشيخ، ثم عن الفائدة العملية، ثم يختم بالدعاء والدعوة لمتابعة قناة مسائل السلسبيل.',
+      'الشارح يجيب: الأقوال بإيجاز مع أبرز دليل لكل قول، ثم ترجيح المؤلف وسببه، ثم الفائدة العملية في جملة.',
+      'القواعد: اعتمد على النص المعطى وحده، ولا تضف قولًا ولا دليلًا ولا حكمًا من عندك، على منهج أهل السنة والجماعة.',
+      'لا تكتب نص أي آية قرآنية، بل أشر إليها فقط، مثل: «واستدلوا بآية من سورة الطلاق».',
+      'لا تذكر أرقام الحواشي ولا التخريج ولا أرقام الصفحات، ولا رموزًا ولا تنسيقًا. اجعل الجمل قصيرة، وأكثر من الفواصل والنقاط ليكون الإلقاء متمهّلًا.'
+    ].join('\n'), false).trim();
+  t = t.split('\n').map(l => l.replace(/^[\s*#\-]*\**\s*(المقدّم|المقدم)\s*\**\s*[:：]/, 'المقدم:').replace(/^[\s*#\-]*\**\s*الشارح\s*\**\s*[:：]/, 'الشارح:'))
+       .filter(l => /^(المقدم|الشارح):/.test(l)).join('\n');
+  if (t.length < 200) throw new Error('تعذّر إعداد نص الحوار');
+  return t;
 }
 
 /* شغّلها من المحرر: تصلك حلقة تجريبية (لا تُنشر في القناة) */
