@@ -190,7 +190,7 @@ function esc_(s) {
 const ASK_MAX_RESULTS = 6;
 const ASK_PAGE = 8;
 const ASK_LOG_SHEET = 'سجل البوت';
-const ASK_BTN = { ai: '🤖 اسأل بسؤالك', khilaf: '📌 مخالفات المذهب', hadith: '📜 فهرس الأحاديث', weather: '🌦️ أحكام الطقس', season: '🗓️ مسائل الموسم', idx: '📚 الفهرس', rnd: '🎲 فائدة عشوائية', quiz: '🧠 اختبرني', help: 'ℹ️ طريقة الاستعمال' };
+const ASK_BTN = { ai: '🤖 اسأل بسؤالك', khilaf: '📌 مخالفات المذهب', hadith: '📜 فهرس الأحاديث', weather: '🌦️ أحكام الطقس', season: '🗓️ مسائل الموسم', idx: '📚 الفهرس', rnd: '🎲 فائدة عشوائية', quiz: '🧠 اختبرني', listen: '🎧 استمع لفوائد', help: 'ℹ️ طريقة الاستعمال' };
 const ASK_STOP = new Set(('ما ماذا هل حكم في من على عن الى إلى او أو و ثم اذا إذا ان أن إن هو هي هذا هذه ذلك تلك التي الذي ' +
   'كيف متى لماذا لم لا يجوز يجب يصح مع بعد قبل عند كل بين اريد أريد ابي ابغى غير سؤال مسألة مساله السلام عليكم شيخ يا').split(' ').map(w => askNorm_(w)));
 
@@ -221,7 +221,7 @@ function askHandleText_(m) {
   if (/^\/buttons(\s*_?\s*reset)?$/.test(q) && String(chat) === ADMIN_CHAT) return bmBackfill_(chat, /reset/.test(q));
   if (q === '/menu' && String(chat) === ADMIN_CHAT) {
     askApi_('setMyCommands', { commands: [{ command: 'start', description: 'طريقة الاستعمال' }, { command: 'ask', description: 'اسأل بسؤالك كاملًا' },
-      { command: 'index', description: 'فهرس الكتب والأبواب' }, { command: 'hadith', description: 'فهرس الأحاديث' }, { command: 'quiz', description: 'اختبرني' }] });
+      { command: 'index', description: 'فهرس الكتب والأبواب' }, { command: 'hadith', description: 'فهرس الأحاديث' }, { command: 'listen', description: 'استمع لفوائد من رقم إلى رقم' }, { command: 'quiz', description: 'اختبرني' }] });
     return askSend_(chat, '✅ حُدّثت قائمة الأوامر.');
   }
   if (q === '/pinwhere' && String(chat) === ADMIN_CHAT) return bmPin_(chat);
@@ -235,6 +235,9 @@ function askHandleText_(m) {
   if (q === '/khilaf' || q === ASK_BTN.khilaf) return askKhilafKitabs_(chat, null);
   if (q === '/hadith' || q === ASK_BTN.hadith) return askHadithMenu_(chat, null);
   if (q === '/weather' || q === ASK_BTN.weather) return askWeather_(m);
+  if (q === '/listen' || q === ASK_BTN.listen) return lsAsk_(chat);
+  if (CacheService.getScriptCache().get('st_ls_' + chat) && /\d|[٠-٩]/.test(q)) return lsStart_(chat, q);
+  if (/^(استمع|اسمع|اقرأ|اقرا)\s*(من)?\s*[\d٠-٩]/.test(q)) return lsStart_(chat, q);
   if (CacheService.getScriptCache().get('st_city_' + chat)) return weatherSetCity_(m, q);
   if (/^(حديث|الحديث)\s+\S/.test(q)) return askHadithSearch_(chat, q.replace(/^(حديث|الحديث)\s+/, ''));
   if (q === '/stats' && String(chat) === ADMIN_CHAT) return askStats_(chat);
@@ -312,11 +315,12 @@ function askWelcome_(chat) {
       ASK_BTN.idx + ': تصفح الكتب والأبواب\n' +
       '🖼️ تحت كل مسألة زر يصنع منها صورة جميلة لحالات الواتساب\n' +
       '📄 ملف PDF منسّق للمسألة أو الباب أو الكتاب (من الفهرس)\n' +
+      ASK_BTN.listen + ': تسمع فوائد القناة من رقم إلى رقم بأسلوب البودكاست\n' +
       ASK_BTN.quiz + ': سؤال اختبار من مسائل الكتاب\n' +
       '\n' +
       '💡 تستطيع البحث من أي محادثة: اكتب معرّف البوت ثم المسألة، وأرسل الفائدة لمن تشاء.\n\n' +
       'قناة الفوائد اليومية: @salsabil_fawaid',
-    reply_markup: { keyboard: [[{ text: ASK_BTN.ai }], [{ text: ASK_BTN.idx }, { text: ASK_BTN.hadith }], [{ text: ASK_BTN.quiz }, { text: ASK_BTN.help }]],
+    reply_markup: { keyboard: [[{ text: ASK_BTN.ai }], [{ text: ASK_BTN.listen }], [{ text: ASK_BTN.idx }, { text: ASK_BTN.hadith }], [{ text: ASK_BTN.quiz }, { text: ASK_BTN.help }]],
                     resize_keyboard: true, is_persistent: true }
   });
 }
@@ -605,6 +609,7 @@ function askSetWebhook() {
     { command: 'start', description: 'طريقة الاستعمال' },
     { command: 'ask', description: 'اسأل بسؤالك كاملًا' },
     { command: 'hadith', description: 'فهرس الأحاديث' },
+    { command: 'listen', description: 'استمع لفوائد من رقم إلى رقم' },
     { command: 'index', description: 'فهرس الكتب والأبواب' },
     { command: 'quiz', description: 'اختبرني' }
   ] });
@@ -616,6 +621,7 @@ function askSetWebhook() {
 /* تجربة من المحرر دون تلجرام */
 function askTest() {
   // يُستعمل أيضًا مشغّلًا مؤقتًا لإكمال إضافة أزرار القناة تلقائيًّا
+  if (PropertiesService.getScriptProperties().getProperty('ls_job')) lsRun_();
   if (PropertiesService.getScriptProperties().getProperty('bm_job')) return bmBackfill_(ADMIN_CHAT, false, true);
   const d = askData_();
   console.log(askSearch_(d, 'المسح على الجوارب').map(x => x.s + ' | ' + x.item.title).join('\n'));
@@ -1917,4 +1923,108 @@ function doGet(e) {
 
 function siteData() {
   return askData_().map(it => [it.kitab, it.bab, it.title, it.text.split('\n').slice(1).join('\n')]);
+}
+
+
+/* ================== 🎧 استمع لفوائد: من رقم إلى رقم بأسلوب البودكاست ================== */
+const LS_MAX = 15;          // أقصى عدد في الطلب الواحد (حماية لحصة Gemini المجانية)
+const LS_VER = 'l1';
+
+function lsDigits_(s) { return String(s).replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)); }
+function lsPosted_() { return askData_().filter(x => /^\d+$/.test(x.msg)); }
+
+function lsAsk_(chat) {
+  const posted = lsPosted_();
+  const last = posted.length ? posted[posted.length - 1].row - 2 : 0;
+  CacheService.getScriptCache().put('st_ls_' + chat, '1', 900);
+  askSend_(chat, '🎧 اكتب رقم الفائدة التي تبدأ منها، وإلى أين تنتهي:\n\n' +
+    '• «' + askAr_(Math.max(1, last - 4)) + '-' + askAr_(last) + '» ← من الفائدة ' + askAr_(Math.max(1, last - 4)) + ' إلى ' + askAr_(last) + '\n' +
+    '• «' + askAr_(Math.max(1, last - 4)) + '» وحده ← منه إلى آخر فائدة نُشرت في القناة\n\n' +
+    'آخر فائدة منشورة الآن: (' + askAr_(last) + ').\nتصلك كل فائدة مقطعًا صوتيًّا مستقلًّا، وأقصى الطلب الواحد ' + askAr_(LS_MAX) + ' فائدة.');
+}
+
+function lsStart_(chat, q) {
+  CacheService.getScriptCache().remove('st_ls_' + chat);
+  const nums = (lsDigits_(q).match(/\d+/g) || []).map(Number);
+  if (!nums.length) return askSend_(chat, 'اكتب الأرقام هكذا: 420-430');
+  const posted = lsPosted_();
+  if (!posted.length) return askSend_(chat, 'لا توجد فوائد منشورة بعد.');
+  const lastN = posted[posted.length - 1].row - 2;
+  let a = nums[0], b = nums.length > 1 ? nums[1] : lastN;
+  if (a > b) { const t = a; a = b; b = t; }
+  let rows = posted.filter(x => x.row - 2 >= a && x.row - 2 <= b).map(x => x.row);
+  if (!rows.length) return askSend_(chat, 'لم أجد فوائد منشورة بين (' + askAr_(a) + ') و(' + askAr_(b) + '). آخر فائدة منشورة: (' + askAr_(lastN) + ').');
+  let note = '';
+  if (rows.length > LS_MAX) { note = '\n(الطلب الواحد ' + askAr_(LS_MAX) + ' فائدة، فأبدأ بأولها، ثم اطلب الباقي بعدها.)'; rows = rows.slice(0, LS_MAX); }
+  const props = PropertiesService.getScriptProperties();
+  const job = JSON.parse(props.getProperty('ls_job') || 'null');
+  if (job && job.rows.length > job.i && String(job.chat) !== String(chat) && Date.now() - job.t < 20 * 60000)
+    return askSend_(chat, '⏳ يُجهَّز الآن استماع لمستمع آخر، حاول بعد دقائق.');
+  props.setProperty('ls_job', JSON.stringify({ chat: String(chat), rows: rows, i: 0, t: Date.now() }));
+  askSend_(chat, '🎧 أجهّز لك ' + askAr_(rows.length) + ' فائدة، من (' + askAr_(rows[0] - 2) + ') إلى (' + askAr_(rows[rows.length - 1] - 2) + ').\nتصلك تباعًا، كل فائدة في نحو دقيقة.' + note);
+  lsRun_(90 * 1000);   // أول فائدة الآن، والباقي يكمله البوت تلقائيًّا
+}
+
+function lsRun_(budget) {
+  const props = PropertiesService.getScriptProperties();
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) return lsSchedule_();
+  try {
+    const t0 = Date.now(); budget = budget || 4.5 * 60000;
+    let job = JSON.parse(props.getProperty('ls_job') || 'null');
+    if (!job) return;
+    const data = askData_();
+    while (job.i < job.rows.length && Date.now() - t0 < budget) {
+      const it = data.find(x => x.row === job.rows[job.i]);
+      if (it) {
+        try { lsSendOne_(job.chat, it); }
+        catch (e) {
+          const quota = /429|quota|RESOURCE_EXHAUSTED/i.test(e.message);
+          askSend_(job.chat, quota
+            ? '⏸️ توقفت عند الفائدة (' + askAr_(it.row - 2) + ') لأن الحد المجاني اليومي للصوت عند Google انتهى. اطلبها غدًا بإذن الله: «استمع من ' + askAr_(it.row - 2) + '»'
+            : '⚠️ تعذّر تجهيز الفائدة (' + askAr_(it.row - 2) + ') الآن، فتجاوزتها.');
+          if (quota) { props.deleteProperty('ls_job'); return; }
+        }
+      }
+      job.i++; job.t = Date.now();
+      props.setProperty('ls_job', JSON.stringify(job));
+    }
+    if (job.i >= job.rows.length) {
+      props.deleteProperty('ls_job');
+      askSend_(job.chat, '✅ انتهت الفوائد المطلوبة. لسماع غيرها اضغط «' + ASK_BTN.listen + '» 🌿');
+    } else lsSchedule_();
+  } finally { lock.releaseLock(); }
+}
+
+function lsSchedule_() {
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'askTest' && t.getTriggerSource() === ScriptApp.TriggerSource.CLOCK)
+    .forEach(t => { try { ScriptApp.deleteTrigger(t); } catch (e) {} });
+  ScriptApp.newTrigger('askTest').timeBased().after(30 * 1000).create();
+}
+
+function lsSendOne_(chat, it) {
+  const props = PropertiesService.getScriptProperties();
+  const token = props.getProperty('ASK_TOKEN');
+  const n = it.row - 2;
+  const cap = '🎧 الفائدة (' + askAr_(n) + '): «' + it.title + '»' + (/^\d+$/.test(it.msg) ? '\n📖 مكتوبة: https://t.me/salsabil_fawaid/' + it.msg : '');
+  const title = '(' + n + ') ' + it.title;
+  const key = 'lsa_' + LS_VER + '_' + TTS_VER + '_' + it.row;
+  const saved = props.getProperty(key);
+  if (saved && tgAudio_(token, chat, saved, cap, title).ok) return;
+  askApi_('sendChatAction', { chat_id: chat, action: 'record_voice' });
+  const script = aiGemini_(
+    'نص المسألة من كتاب «السلسبيل في شرح الدليل»:\n\n' + it.kitab + ' — ' + it.bab + '\n' + it.text,
+    [
+      'اكتب نصًّا صوتيًّا قصيرًا بأسلوب «بودكاست السلسبيل»، يُقرأ في نحو دقيقة ونصف (١٦٠ إلى ٢٣٠ كلمة)، بالعربية الفصحى الميسرة.',
+      'ابدأ مباشرة بـ«الفائدة رقم ' + n + ': ' + it.title + '.» بلا سلام ولا ترحيب ولا ختام، لأن الفوائد تُسمع متتابعة.',
+      'ثم اعرض المسألة سؤالًا، ثم الأقوال بإيجاز مع أبرز دليل لكل قول، ثم ترجيح المؤلف وسببه إن وُجد، ثم فائدة عملية في جملة. وإن لم يكن فيها خلاف فاشرحها شرحًا مبسطًا.',
+      'القواعد: اعتمد على النص المعطى وحده، ولا تضف قولًا ولا دليلًا ولا حكمًا من عندك، على منهج أهل السنة والجماعة.',
+      'لا تكتب نص أي آية قرآنية، بل أشر إليها فقط، مثل: «واستدلوا بآية من سورة البقرة».',
+      'لا تذكر أرقام الحواشي ولا التخريج ولا أرقام الصفحات. اكتب نصًّا متصلًا للقراءة فقط، بلا عناوين ولا رموز ولا تنسيق، بجمل قصيرة وفواصل كثيرة ليكون الإلقاء متمهّلًا.'
+    ].join('\n'), false).trim();
+  const wav = ttsMake_(ttsClean_(script), '');
+  const r = tgAudio_(token, chat, wav, cap, title);
+  if (!r.ok) throw new Error(r.description);
+  const a = r.result.audio || r.result.document || {};
+  if (a.file_id) props.setProperty(key, a.file_id);
 }
