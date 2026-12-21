@@ -1967,7 +1967,7 @@ function lsStart_(chat, q) {
 
 function lsRun_(budget) {
   const props = PropertiesService.getScriptProperties();
-  const lock = LockService.getScriptLock();
+  const lock = LockService.getUserLock();
   if (!lock.tryLock(1000)) return lsSchedule_();
   try {
     const t0 = Date.now(); budget = budget || 4.5 * 60000;
