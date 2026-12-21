@@ -235,6 +235,7 @@ function askHandleText_(m) {
   if (q === '/khilaf' || q === ASK_BTN.khilaf) return askKhilafKitabs_(chat, null);
   if (q === '/hadith' || q === ASK_BTN.hadith) return askHadithMenu_(chat, null);
   if (q === '/weather' || q === ASK_BTN.weather) return askWeather_(m);
+  if (/^(\/stop|قف|توقف|أوقف|اوقف|إيقاف|ايقاف|وقف|stop)[.!؟\s]*$/i.test(q)) return lsStop_(chat);
   if (q === '/listen' || q === ASK_BTN.listen) return lsAsk_(chat);
   if (CacheService.getScriptCache().get('st_ls_' + chat) && /\d|[٠-٩]/.test(q)) return lsStart_(chat, q);
   if (/^(استمع|اسمع|اقرأ|اقرا)\s*(من)?\s*[\d٠-٩]/.test(q)) return lsStart_(chat, q);
@@ -347,6 +348,7 @@ function askHandleCallback_(cq) {
   else if (p[0] === 'hm') askHadithMenu_(chat, mid);
   else if (p[0] === 'hs') askHadithList_(chat, mid, p[1], +(p[2] || 0));
   else if (p[0] === 'hi') askHadithShow_(chat, +p[1]);
+  else if (p[0] === 'lsx') lsStop_(chat);
   else if (p[0] === 'wc') { CacheService.getScriptCache().put('st_city_' + chat, '1', 600); askSend_(chat, '🌦️ اكتب اسم مدينتك، مثل: تبوك'); }
   else if (p[0] === 'wo') weatherOff_(chat);
 }
@@ -1960,8 +1962,9 @@ function lsStart_(chat, q) {
   const job = JSON.parse(props.getProperty('ls_job') || 'null');
   if (job && job.rows.length > job.i && String(job.chat) !== String(chat) && Date.now() - job.t < 20 * 60000)
     return askSend_(chat, '⏳ يُجهَّز الآن استماع لمستمع آخر، حاول بعد دقائق.');
-  props.setProperty('ls_job', JSON.stringify({ chat: String(chat), rows: rows, i: 0, t: Date.now() }));
-  askSend_(chat, '🎧 أجهّز لك ' + askAr_(rows.length) + ' فائدة، من (' + askAr_(rows[0] - 2) + ') إلى (' + askAr_(rows[rows.length - 1] - 2) + ').\nتصلك تباعًا، كل فائدة في نحو دقيقة.' + note);
+  props.setProperty('ls_job', JSON.stringify({ chat: String(chat), rows: rows, i: 0, t: Date.now(), t0: Date.now() }));
+  askApi_('sendMessage', { chat_id: chat, text: '🎧 أجهّز لك ' + askAr_(rows.length) + ' فائدة، من (' + askAr_(rows[0] - 2) + ') إلى (' + askAr_(rows[rows.length - 1] - 2) + ').\nتصلك تباعًا، كل فائدة في نحو دقيقة.\nولإيقافها في أي وقت اكتب «قف» أو اضغط الزر.' + note,
+    reply_markup: { inline_keyboard: [[{ text: '⏹️ قف', callback_data: 'lsx' }]] } });
   lsRun_(90 * 1000);   // أول فائدة الآن، والباقي يكمله البوت تلقائيًّا
 }
 
@@ -1975,6 +1978,8 @@ function lsRun_(budget) {
     if (!job) return;
     const data = askData_();
     while (job.i < job.rows.length && Date.now() - t0 < budget) {
+      const cur = JSON.parse(props.getProperty('ls_job') || 'null');      // أُوقف؟
+      if (!cur || cur.chat !== job.chat || cur.t0 !== job.t0) return;
       const it = data.find(x => x.row === job.rows[job.i]);
       if (it) {
         try { lsSendOne_(job.chat, it); }
@@ -1987,6 +1992,8 @@ function lsRun_(budget) {
         }
       }
       job.i++; job.t = Date.now();
+      const now = JSON.parse(props.getProperty('ls_job') || 'null');
+      if (!now || now.t0 !== job.t0) return;                             // أُوقف أثناء التجهيز
       props.setProperty('ls_job', JSON.stringify(job));
     }
     if (job.i >= job.rows.length) {
@@ -2027,4 +2034,14 @@ function lsSendOne_(chat, it) {
   if (!r.ok) throw new Error(r.description);
   const a = r.result.audio || r.result.document || {};
   if (a.file_id) props.setProperty(key, a.file_id);
+}
+
+function lsStop_(chat) {
+  const props = PropertiesService.getScriptProperties();
+  const job = JSON.parse(props.getProperty('ls_job') || 'null');
+  CacheService.getScriptCache().remove('st_ls_' + chat);
+  if (!job || (String(job.chat) !== String(chat) && String(chat) !== ADMIN_CHAT)) return askSend_(chat, 'لا يوجد استماع يعمل الآن.');
+  props.deleteProperty('ls_job');
+  const next = job.rows[Math.min(job.i + 1, job.rows.length - 1)] - 2;
+  askSend_(chat, '⏹️ أوقفتُ الاستماع' + (job.i + 1 < job.rows.length ? '، ولن يُرسَل بعده شيء.\nلتكمل لاحقًا اكتب: «استمع من ' + askAr_(next) + '»' : '.'));
 }
