@@ -15,7 +15,10 @@ function testAdmin() {
   sendTelegram_(ADMIN_CHAT, 'تجربة: البوت متصل بنجاح ✅', 'plain');
 }
 
-/* الإعدادات من ورقة site: B1 = عدد الفوائد في الدفعة، B2 = تشغيل / إيقاف */
+/* عدد فوائد السلسبيل في اليوم كله (صباحًا ومساءً معًا) */
+const DAILY_MAX = 5;
+
+/* الإعدادات من ورقة site: B1 = (لم يعد مستعملًا؛ العدد اليومي في DAILY_MAX)، B2 = تشغيل / إيقاف */
 function settings_() {
   try {
     const v = SpreadsheetApp.openById(SHEET_ID).getSheetByName('site').getRange('B1:B5').getValues();
@@ -37,13 +40,23 @@ function postBatch() {
   try {
     const conf = settings_();
     if (conf.paused) return;
-    const BATCH = conf.batch;
+    // ٥ فوائد فقط في اليوم: ٣ صباحًا و٢ مساءً، ولا يزيد المجموع اليومي على ٥ مهما تكرر التشغيل
+    const props = PropertiesService.getScriptProperties();
+    const dayKey = 'daily_' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+    const postedToday = Number(props.getProperty(dayKey) || 0);
+    const left = Math.max(0, DAILY_MAX - postedToday);
+    const BATCH = new Date().getHours() < 12 ? Math.min(Math.ceil(DAILY_MAX / 2), left) : left;
     const sh = sheet_();
     const last = sh.getLastRow();
     const data = sh.getRange(1, 1, last, 5).getValues(); // A..E
     const cell = r => data[r - 1];
     const kitabOf = r => (r <= last && String(cell(r)[4] || '').trim()) || DEFAULT_KITAB;
 
+    if (BATCH <= 0) {                                   // اكتمل نصيب اليوم
+      seasonDaily_(conf);
+      morningExtras_(conf, [], data);
+      return;
+    }
     const rows = [];
     for (let r = FIRST_ROW; r <= last && rows.length < BATCH; r++) {
       const [a, b, c] = cell(r);
@@ -70,6 +83,7 @@ function postBatch() {
       sh.getRange(r, 3).setValue(id);
       data[r - 1][2] = id;
       SpreadsheetApp.flush();
+      props.setProperty(dayKey, String(Number(props.getProperty(dayKey) || 0) + 1));
 
       const hasNext = r < last && String(cell(r + 1)[1] || '').trim() !== '';
       const nextText = hasNext ? String(cell(r + 1)[1]).trim() : '';
