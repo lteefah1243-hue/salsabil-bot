@@ -76,6 +76,8 @@ from part3 import rows as part3  # الأحاديث ١١-٢٠
 ROWS += part3(matn, five, gem, D, T, R, M, H)
 from part4 import rows as part4  # الأحاديث ٢١-٣٠
 ROWS += part4(matn, five, gem, D, T, R, M, H)
+from part5 import rows as part5  # الأحاديث ٣١-٤٢
+ROWS += part5(matn, five, gem, D, T, R, M, H)
 HEAD = ['الرقم', 'نص الفائدة', 'رقم الرسالة (يكتبه البوت)', 'فهرس الباب (يكتبه البوت)', 'الكتاب', 'ملاحظات المراجع']
 if __name__ == '__main__':
     wb = Workbook(); ws = wb.active; ws.title = 'الفوائد'; ws.sheet_view.rightToLeft = True; ws.freeze_panes = 'A2'
