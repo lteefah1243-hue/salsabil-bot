@@ -1,22 +1,65 @@
-const SHEET_ID = '1ciukcs7808TMXknHsHebRJ9rReyZb7gTvs5iG-PGBiM';
-const CHANNEL = '@salsabil_fawaid';
-const ADMIN_CHAT = '5403719';
-const FIRST_ROW = 5;
-const DEFAULT_KITAB = 'كتاب الطهارة';
+/* ================== بطاقة الكتاب ==================
+ * هذا المحرك واحد لكل الكتب. إن مرّر المحمّل بطاقة باسم BOOK عمل البوت لذلك الكتاب،
+ * وإلا عمل لـ«السلسبيل». وكتاب له بطاقة لا يأخذ شيئًا من هوية السلسبيل ولو نقصت بطاقته.
+ * شرح الحقول في: book-template/README.md
+ */
+const SALSABIL_BOOK = {
+  sheetId: '1ciukcs7808TMXknHsHebRJ9rReyZb7gTvs5iG-PGBiM',
+  channel: '@salsabil_fawaid',
+  adminChat: '5403719',
+  botUser: 'salsabil_ask_bot',
+  name: 'السلسبيل في شرح الدليل',
+  shortName: 'السلسبيل',
+  author: 'أ. د. الشيخ سعد بن تركي الخثلان',
+  about: 'وهو شرح على «دليل الطالب» في الفقه الحنبلي',
+  fiqh: true,
+  madhhab: 'الحنبلي',
+  madhhabMarks: ['وهو المذهب', 'هو المذهب', 'الصحيح من مذهب الحنابلة', 'المشهور عند الحنابلة', 'المذهب عند الحنابلة', 'وهو مذهب الحنابلة'],
+  matnAuthor: 'صاحب الدليل',
+  defaultKitab: 'كتاب الطهارة',
+  firstRow: 5,
+  numberOffset: 2,
+  dailyMax: 5,
+  examples: 'المسح على الجوارب • نواقض الوضوء • صلاة المسافر • زكاة الحلي',
+  askExample: 'ولدتُ ولادة قيصرية، ونزلت علامة الطهر بعد الأربعين بثلاثة أيام فاغتسلت، ثم رجع الدم. هل هو استحاضة أو نفاس؟',
+  fileSlug: 'salsabil'
+};
+const IS_TEMPLATE = typeof BOOK !== 'undefined' && !!BOOK;
+const BK = IS_TEMPLATE ? BOOK : SALSABIL_BOOK;
+
+const SHEET_ID = BK.sheetId || (IS_TEMPLATE && PropertiesService.getScriptProperties().getProperty('SHEET_ID')) || '';
+const CHANNEL = String(BK.channel || '');
+const CHANNEL_URL = 'https://t.me/' + CHANNEL.replace('@', '') + '/';
+const ADMIN_CHAT = String(BK.adminChat || '');
+const BM_BOT = String(BK.botUser || '').replace('@', '');
+const BOOK_NAME = BK.name || 'الكتاب';
+const BOOK_SHORT = BK.shortName || BOOK_NAME;
+const BOT_TITLE = BK.botTitle || 'اسأل ' + BOOK_SHORT;
+const PODCAST = BK.podcastTitle || 'بودكاست ' + BOOK_SHORT;
+const FIQH = BK.fiqh !== false;              // كتاب فقه فيه أقوال وترجيح، أو كتاب عام
+const FILE_SLUG = BK.fileSlug || 'book';
+const FIRST_ROW = BK.firstRow || 2;          // أول صف يُنشر من الجدول
+const NUM_OFFSET = BK.numberOffset === undefined ? 1 : BK.numberOffset;   // رقم الفائدة = رقم الصف − هذا
+const DEFAULT_KITAB = BK.defaultKitab || BOOK_NAME;
+const EXAMPLES = BK.examples || '';
+const ASK_EXAMPLE = BK.askExample || 'ما أهم ما ذكره المؤلف في أول الكتاب؟';
+const HIDDEN = BK.hide || (FIQH ? [] : ['quiz']);   // ميزات تُخفى أزرارها: quiz hadith listen
+const shown_ = f => HIDDEN.indexOf(f) === -1;
 
 function setup() {
+  bookRequire_();
   ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
   ScriptApp.newTrigger('postBatch').timeBased().everyDays(1).atHour(6).nearMinute(45).create();
   ScriptApp.newTrigger('postBatch').timeBased().everyDays(1).atHour(18).nearMinute(30).create();
-  sendTelegram_(ADMIN_CHAT, '✅ تم ضبط نشر فوائد السلسبيل (كل المجلدات): دفعة صباحية ودفعة مسائية يوميًّا.', 'plain');
+  sendTelegram_(ADMIN_CHAT, '✅ تم ضبط نشر فوائد ' + BOOK_SHORT + ' (كل المجلدات): دفعة صباحية ودفعة مسائية يوميًّا.', 'plain');
 }
 
 function testAdmin() {
   sendTelegram_(ADMIN_CHAT, 'تجربة: البوت متصل بنجاح ✅', 'plain');
 }
 
-/* عدد فوائد السلسبيل في اليوم كله (صباحًا ومساءً معًا) */
-const DAILY_MAX = 5;
+/* عدد الفوائد في اليوم كله (صباحًا ومساءً معًا) */
+const DAILY_MAX = BK.dailyMax || 5;
 
 /* الإعدادات من ورقة site: B1 = (لم يعد مستعملًا؛ العدد اليومي في DAILY_MAX)، B2 = تشغيل / إيقاف */
 function settings_() {
@@ -40,7 +83,7 @@ function postBatch() {
   try {
     const conf = settings_();
     if (conf.paused) return;
-    // ٥ فوائد فقط في اليوم: ٣ صباحًا و٢ مساءً، ولا يزيد المجموع اليومي على ٥ مهما تكرر التشغيل
+    // لا يزيد المجموع اليومي على DAILY_MAX مهما تكرر التشغيل: أكثره صباحًا والباقي مساءً
     const props = PropertiesService.getScriptProperties();
     const dayKey = 'daily_' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
     const postedToday = Number(props.getProperty(dayKey) || 0);
@@ -63,7 +106,7 @@ function postBatch() {
       if (String(a).trim() !== '' && String(c).trim() === '') rows.push(r);
     }
     if (rows.length === 0) {
-      sendTelegram_(ADMIN_CHAT, 'تنبيه: انتهت فوائد السلسبيل المحمّلة في الجدول؛ لا يوجد ما يُنشر.', 'plain');
+      sendTelegram_(ADMIN_CHAT, 'تنبيه: انتهت فوائد ' + BOOK_SHORT + ' المحمّلة في الجدول؛ لا يوجد ما يُنشر.', 'plain');
       seasonDaily_(conf);
       morningExtras_(conf, [], data);
       return;
@@ -72,12 +115,12 @@ function postBatch() {
     for (const r of rows) {
       const text = String(cell(r)[1] || '').trim();
       if (!text) {
-        sendTelegram_(ADMIN_CHAT, 'تنبيه: فائدة السلسبيل (صف ' + r + ') نصها فارغ في الجدول.', 'plain');
+        sendTelegram_(ADMIN_CHAT, 'تنبيه: فائدة ' + BOOK_SHORT + ' (صف ' + r + ') نصها فارغ في الجدول.', 'plain');
         return;
       }
       const bab = babName_(text);
       const kitab = kitabOf(r);
-      const msg = '🌿 فائدة اليوم (' + arabicDigits_(r - 2) + ') من «السلسبيل في شرح الدليل» — ' + kitab + '\n'
+      const msg = '🌿 فائدة اليوم (' + arabicDigits_(r - NUM_OFFSET) + ') من «' + BOOK_NAME + '» — ' + kitab + '\n'
                 + text + '\n\n' + hashtag_(bab);
       const id = sendTelegram_(CHANNEL, msg, 'plain', bmMarkup_(r));
       sh.getRange(r, 3).setValue(id);
@@ -92,11 +135,11 @@ function postBatch() {
         const idxId = postBabIndex_(data, r, bab, kitab, kitabOf);
         sh.getRange(r, 4).setValue(idxId);
         data[r - 1][3] = idxId;
-        sendTelegram_(ADMIN_CHAT, 'نُشر فهرس باب ' + bab + ' في القناة؛ ثبّته إن أحببت: https://t.me/salsabil_fawaid/' + idxId, 'plain');
+        sendTelegram_(ADMIN_CHAT, 'نُشر فهرس باب ' + bab + ' في القناة؛ ثبّته إن أحببت: ' + CHANNEL_URL + idxId, 'plain');
       }
       if (hasNext && kitabOf(r + 1) !== kitab) {
         const kId = postKitabIndex_(data, r, kitab, kitabOf);
-        sendTelegram_(ADMIN_CHAT, 'نُشر فهرس ' + kitab + ' في القناة: https://t.me/salsabil_fawaid/' + kId, 'plain');
+        sendTelegram_(ADMIN_CHAT, 'نُشر فهرس ' + kitab + ' في القناة: ' + CHANNEL_URL + kId, 'plain');
       }
       if (!hasNext) {
         sendTelegram_(ADMIN_CHAT, 'تنبيه: نُشرت آخر فائدة محمّلة في الجدول (صف ' + r + '). حمّل المجلد التالي.', 'plain');
@@ -105,7 +148,7 @@ function postBatch() {
     seasonDaily_(conf);
     morningExtras_(conf, rows, data);
   } catch (e) {
-    try { sendTelegram_(ADMIN_CHAT, 'تنبيه: تعذّر نشر دفعة السلسبيل: ' + e.message, 'plain'); } catch (_) {}
+    try { sendTelegram_(ADMIN_CHAT, 'تنبيه: تعذّر نشر دفعة ' + BOOK_SHORT + ': ' + e.message, 'plain'); } catch (_) {}
     throw e;
   } finally {
     lock.releaseLock();
@@ -126,11 +169,11 @@ function postBabIndex_(data, lastRow, bab, kitab, kitabOf) {
     if (String(c).trim() === 'مستبعد') continue;
     items.push({ title: titleOf_(String(b)), id: String(c).trim() });
   }
-  const head = '🗂 <b>فهرس باب «' + esc_(bab) + '»</b>\n' + esc_(kitab) + ' — «السلسبيل في شرح الدليل»\n\n';
+  const head = '🗂 <b>فهرس باب «' + esc_(bab) + '»</b>\n' + esc_(kitab) + ' — «' + BOOK_NAME + '»\n\n';
   const foot = '\nاضغط على المسألة لتنتقل إلى فائدتها.\n#فهرس ' + hashtag_(bab);
   const lines = items.map((it, i) => arabicDigits_(i + 1) + '. ' +
     (/^\d+$/.test(it.id)
-      ? '<a href="https://t.me/salsabil_fawaid/' + it.id + '">' + esc_(it.title) + '</a>'
+      ? '<a href="' + CHANNEL_URL + it.id + '">' + esc_(it.title) + '</a>'
       : esc_(it.title)));
   return sendChunks_(head, lines, foot, '🗂 <b>تابع فهرس باب «' + esc_(bab) + '»</b>\n\n');
 }
@@ -143,9 +186,9 @@ function postKitabIndex_(data, lastRow, kitab, kitabOf) {
     const d = String(data[r - 1][3] || '').trim();
     if (t && /^\d+$/.test(d)) babs.push({ name: babName_(t), id: d });
   }
-  const head = '📚 <b>فهرس ' + esc_(kitab) + '</b>\n«السلسبيل في شرح الدليل»\n\n';
+  const head = '📚 <b>فهرس ' + esc_(kitab) + '</b>\n«' + BOOK_NAME + '»\n\n';
   const foot = '\nاضغط على الباب لتنتقل إلى فهرسه.\n#فهرس_' + kitab.replace(/\s+/g, '_');
-  const lines = babs.map((b, i) => arabicDigits_(i + 1) + '. <a href="https://t.me/salsabil_fawaid/' + b.id + '">' + esc_(b.name) + '</a>');
+  const lines = babs.map((b, i) => arabicDigits_(i + 1) + '. <a href="' + CHANNEL_URL + b.id + '">' + esc_(b.name) + '</a>');
   return sendChunks_(head, lines, foot, '📚 <b>تابع فهرس ' + esc_(kitab) + '</b>\n\n');
 }
 
@@ -235,7 +278,7 @@ function askHandleText_(m) {
   if (/^\/buttons(\s*_?\s*reset)?$/.test(q) && String(chat) === ADMIN_CHAT) return bmBackfill_(chat, /reset/.test(q));
   if (q === '/menu' && String(chat) === ADMIN_CHAT) {
     askApi_('setMyCommands', { commands: [{ command: 'start', description: 'طريقة الاستعمال' }, { command: 'ask', description: 'اسأل بسؤالك كاملًا' },
-      { command: 'index', description: 'فهرس الكتب والأبواب' }, { command: 'hadith', description: 'فهرس الأحاديث' }, { command: 'listen', description: 'استمع لفوائد من رقم إلى رقم' }, { command: 'quiz', description: 'اختبرني' }] });
+      { command: 'index', description: 'فهرس الكتب والأبواب' }, { command: 'hadith', description: 'فهرس الأحاديث' }, { command: 'listen', description: 'استمع لفوائد من رقم إلى رقم' }, { command: 'quiz', description: 'اختبرني' }].filter(c => shown_(c.command)) });
     return askSend_(chat, '✅ حُدّثت قائمة الأوامر.');
   }
   if (q === '/pinwhere' && String(chat) === ADMIN_CHAT) return bmPin_(chat);
@@ -259,7 +302,7 @@ function askHandleText_(m) {
   if (q === '/podcast2' && String(chat) === ADMIN_CHAT) { askSend_(chat, '⏳ أجهّز حلقة حوارية تجريبية بصوتين…'); try { podcastDaily_([], null, chat, true); } catch (e) { askSend_(chat, 'خطأ: ' + e.message); } return; }
   if (q === '/podcast' && String(chat) === ADMIN_CHAT) { askSend_(chat, '⏳ أجهّز حلقة تجريبية…'); try { podcastDaily_([], null, chat); } catch (e) { askSend_(chat, 'خطأ: ' + e.message); } return; }
   if (q === '/ask' || q === ASK_BTN.ai) {
-    return askSend_(chat, '🤖 اكتب سؤالك كاملًا كما تسأل الشيخ، مثل:\n\n«ولدتُ ولادة قيصرية، ونزلت علامة الطهر بعد الأربعين بثلاثة أيام فاغتسلت، ثم رجع الدم. هل هو استحاضة أو نفاس؟»\n\nوأبحث لك في «السلسبيل في شرح الدليل» وأجيبك منه.');
+    return askSend_(chat, '🤖 اكتب سؤالك كاملًا كما تسأل الشيخ، مثل:\n\n«' + ASK_EXAMPLE + '»\n\nوأبحث لك في «' + BOOK_NAME + '» وأجيبك منه.');
   }
   // تحية أو شكر: رد لطيف بدل البحث في الكتاب
   const small = askSmallTalk_(q);
@@ -321,21 +364,21 @@ function askFromChannel_(m, q) {
 function askWelcome_(chat) {
   askApi_('sendMessage', {
     chat_id: chat,
-    text: '🌿 أهلًا بك في «اسأل السلسبيل»\n\n' +
-      'اكتب موضوع المسألة بكلمات قليلة، وأرسل لك ما في «السلسبيل في شرح الدليل»: الأقوال وأدلتها والترجيح وموضعه من الكتاب.\n\n' +
-      'أمثلة: المسح على الجوارب • نواقض الوضوء • صلاة المسافر • زكاة الحلي\n\n' +
+    text: '🌿 أهلًا بك في «' + BOT_TITLE + '»\n\n' +
+      'اكتب موضوع المسألة بكلمات قليلة، وأرسل لك ما في «' + BOOK_NAME + '»: ' + (FIQH ? 'الأقوال وأدلتها والترجيح وموضعه من الكتاب' : 'نصه وموضعه من الكتاب') + '.\n\n' +
+      (EXAMPLES ? 'أمثلة: ' + EXAMPLES + '\n\n' : '') +
       ASK_BTN.ai + ': اكتب سؤالك كاملًا بحالتك وتفاصيلها، فأجيبك من الكتاب\n' +
       '🎙️ أرسل سؤالك رسالةً صوتية، فأجيبك صوتًا ونصًّا\n' +
-      ASK_BTN.hadith + ': أحاديث الكتاب مرتبة بمصادرها، أو اكتب: حديث + كلمات منه\n' +
+      (!shown_('hadith') ? '' : ASK_BTN.hadith + ': أحاديث الكتاب مرتبة بمصادرها، أو اكتب: حديث + كلمات منه\n') +
       ASK_BTN.idx + ': تصفح الكتب والأبواب\n' +
       '🖼️ تحت كل مسألة زر يصنع منها صورة جميلة لحالات الواتساب\n' +
       '📄 ملف PDF منسّق للمسألة أو الباب أو الكتاب (من الفهرس)\n' +
-      ASK_BTN.listen + ': تسمع فوائد القناة من رقم إلى رقم بأسلوب البودكاست\n' +
-      ASK_BTN.quiz + ': سؤال اختبار من مسائل الكتاب\n' +
+      (!shown_('listen') ? '' : ASK_BTN.listen + ': تسمع فوائد القناة من رقم إلى رقم بأسلوب البودكاست\n') +
+      (!shown_('quiz') ? '' : ASK_BTN.quiz + ': سؤال اختبار من مسائل الكتاب\n') +
       '\n' +
       '💡 تستطيع البحث من أي محادثة: اكتب معرّف البوت ثم المسألة، وأرسل الفائدة لمن تشاء.\n\n' +
-      'قناة الفوائد اليومية: @salsabil_fawaid',
-    reply_markup: { keyboard: [[{ text: ASK_BTN.ai }], [{ text: ASK_BTN.listen }], [{ text: ASK_BTN.idx }, { text: ASK_BTN.hadith }], [{ text: ASK_BTN.quiz }, { text: ASK_BTN.help }]],
+      'قناة الفوائد اليومية: ' + CHANNEL,
+    reply_markup: { keyboard: [['ai'], ['listen'], ['idx', 'hadith'], ['quiz', 'help']].map(r => r.filter(shown_).map(f => ({ text: ASK_BTN[f] }))).filter(r => r.length),
                     resize_keyboard: true, is_persistent: true }
   });
 }
@@ -388,7 +431,7 @@ function askMenu_(chat, mid, text, kb) {
 
 function askShowKitabs_(chat, mid) {
   const kb = askTree_().map((k, i) => [{ text: '📗 ' + k.name + ' (' + askAr_(k.babs.reduce((s, b) => s + b.items.length, 0)) + ')', callback_data: 'k:' + i }]);
-  askMenu_(chat, mid, '📚 فهرس «السلسبيل في شرح الدليل»\nاختر الكتاب:', kb);
+  askMenu_(chat, mid, '📚 فهرس «' + BOOK_NAME + '»\nاختر الكتاب:', kb);
 }
 
 function askShowBabs_(chat, mid, ki) {
@@ -469,9 +512,9 @@ function askHandleInline_(iq) {
 /* ---------- عرض الفائدة ---------- */
 function askFaidaText_(r) {
   let t = '📗 ' + r.kitab + '\n' + r.text;
-  if (/^\d+$/.test(r.msg)) t += '\n\n🔗 في القناة: https://t.me/salsabil_fawaid/' + r.msg;
+  if (/^\d+$/.test(r.msg)) t += '\n\n🔗 في القناة: ' + CHANNEL_URL + r.msg;
   const bn = askBotName_();
-  return t + (bn ? '\n\n🤖 اسأل السلسبيل: @' + bn : '');
+  return t + (bn ? '\n\n🤖 ' + BOT_TITLE + ': @' + bn : '');
 }
 function askSendFaida_(chat, r) {
   askApi_('sendMessage', { chat_id: chat, text: askFaidaText_(r).slice(0, 4096), disable_web_page_preview: true,
@@ -595,7 +638,7 @@ function askStats_(chat) {
   v.forEach(r => { const k = String(r[3]).trim(); cnt[k] = (cnt[k] || 0) + 1; });
   const top = Object.entries(cnt).sort((a, b) => b[1] - a[1]).slice(0, 10);
   const miss = v.filter(r => String(r[4]).startsWith('—')).slice(-10).map(r => '• ' + r[3]);
-  askSend_(chat, '📊 إحصاء «اسأل السلسبيل»\n\n' +
+  askSend_(chat, '📊 إحصاء «' + BOT_TITLE + '»\n\n' +
     'الأسئلة كلها: ' + askAr_(v.length) + '\nأسئلة اليوم: ' + askAr_(v.filter(isToday).length) +
     '\nعدد السائلين: ' + askAr_(users.size) + '\n\n🔝 أكثر ما يُسأل عنه:\n' +
     (top.map(([k, n]) => '• ' + k + ' (' + askAr_(n) + ')').join('\n') || 'لا يوجد') +
@@ -617,6 +660,7 @@ function askApi_(method, payload) {
 
 /* ---------- يُشغَّل مرة واحدة بعد النشر ---------- */
 function askSetWebhook() {
+  bookRequire_();
   const url = PropertiesService.getScriptProperties().getProperty('WEBAPP_URL');
   if (!url) throw new Error('ضع رابط تطبيق الويب في خاصية WEBAPP_URL');
   const r = askApi_('setWebhook', { url: url, drop_pending_updates: true,
@@ -628,10 +672,10 @@ function askSetWebhook() {
     { command: 'listen', description: 'استمع لفوائد من رقم إلى رقم' },
     { command: 'index', description: 'فهرس الكتب والأبواب' },
     { command: 'quiz', description: 'اختبرني' }
-  ] });
-  askApi_('setMyDescription', { description: 'ابحث في مسائل «السلسبيل في شرح الدليل»: الأقوال وأدلتها والترجيح، وتصفح الفهرس، واختبر نفسك.' });
+  ].filter(c => shown_(c.command)) });
+  askApi_('setMyDescription', { description: 'ابحث في مسائل «' + BOOK_NAME + '»: ' + (FIQH ? 'الأقوال وأدلتها والترجيح، وتصفح الفهرس، واختبر نفسك.' : 'ابحث، واسأل، وتصفح الفهرس.') });
   askLogSheet_();
-  sendTelegram_(ADMIN_CHAT, r.ok ? '✅ بوت «اسأل السلسبيل» يعمل الآن. أرسل له /stats لترى الإحصاء.' : '❌ تعذّر ربط البوت: ' + r.description, 'plain');
+  sendTelegram_(ADMIN_CHAT, r.ok ? '✅ بوت «' + BOT_TITLE + '» يعمل الآن. أرسل له /stats لترى الإحصاء.' : '❌ تعذّر ربط البوت: ' + r.description, 'plain');
 }
 
 /* تجربة من المحرر دون تلجرام */
@@ -664,7 +708,7 @@ function askAI_(m, q, opts) {
     c.put(k, String(n + 1), 21600);
   }
   askApi_('sendChatAction', { chat_id: chat, action: 'typing' });
-  askSend_(chat, '⏳ أبحث في «السلسبيل في شرح الدليل» عن سؤالك…');
+  askSend_(chat, '⏳ أبحث في «' + BOOK_NAME + '» عن سؤالك…');
   try {
     const data = askData_();
     const byRow = {};
@@ -673,37 +717,37 @@ function askAI_(m, q, opts) {
     // ١) اختيار المسائل المتعلقة بالسؤال من فهرس الكتاب
     const index = data.map(it => it.row + ' | ' + it.kitab + ' | ' + it.bab + ' | ' + it.title).join('\n');
     const pick = aiGemini_(
-      'هذا فهرس مسائل كتاب «السلسبيل في شرح الدليل» (رقم | الكتاب | الباب | المسألة):\n' + index +
+      'هذا فهرس مسائل كتاب «' + BOOK_NAME + '» (رقم | الكتاب | الباب | المسألة):\n' + index +
       '\n\nسؤال السائل:\n' + q +
       '\n\nاختر أرقام المسائل التي يُحتاج إليها للإجابة عن السؤال، الأهم فالأهم، بحد أقصى ' + AI_MAX_SOURCES +
       '. أجب بصيغة JSON فقط هكذا: {"rows":[12,15]}، وإن لم يكن في الفهرس ما يتعلق بالسؤال فأرجع {"rows":[]}.',
-      'أنت مساعد يبحث في فهرس كتاب فقهي حنبلي ويختار المسائل المتعلقة بسؤال السائل بدقة.', true);
+      'أنت مساعد يبحث في فهرس كتاب ' + (FIQH ? 'فقهي' + (BK.madhhab ? ' ' + BK.madhhab.replace(/^ال/, '') : '') : 'شرعي') + ' ويختار المسائل المتعلقة بسؤال السائل بدقة.', true);
     let rows = [];
     try { rows = JSON.parse(pick.match(/\{[\s\S]*\}/)[0]).rows || []; } catch (e) { rows = []; }
     const src = rows.map(Number).filter(r => byRow[r]).slice(0, AI_MAX_SOURCES).map(r => byRow[r]);
     if (!src.length) {
       askLog_(m, q, '— لم يُعثر على نتيجة (ذكي)');
-      return askSend_(chat, 'لم أجد في «السلسبيل في شرح الدليل» ما يجيب عن هذا السؤال.\nاسأل أهل العلم، أو جرّب البحث بكلمات قصيرة، أو تصفّح ' + ASK_BTN.idx + '.');
+      return askSend_(chat, 'لم أجد في «' + BOOK_NAME + '» ما يجيب عن هذا السؤال.\nاسأل أهل العلم، أو جرّب البحث بكلمات قصيرة، أو تصفّح ' + ASK_BTN.idx + '.');
     }
 
     // ٢) الإجابة من نصوص المسائل المختارة فقط
     const texts = src.map((it, i) => '【' + (i + 1) + '】 ' + it.kitab + '\n' + it.text).join('\n\n==========\n\n');
     const ans = aiGemini_(
-      'نصوص من كتاب «السلسبيل في شرح الدليل»:\n\n' + texts + '\n\n==========\nسؤال السائل:\n' + q,
+      'نصوص من كتاب «' + BOOK_NAME + '»:\n\n' + texts + '\n\n==========\nسؤال السائل:\n' + q,
       [
-        'أنت تجيب عن أسئلة الناس الفقهية من كتاب «السلسبيل في شرح الدليل» وحده، وهو شرح على «دليل الطالب» في الفقه الحنبلي، على منهج أهل السنة والجماعة.',
+        'أنت تجيب عن أسئلة الناس ' + (FIQH ? 'الفقهية ' : '') + 'من كتاب «' + BOOK_NAME + '» وحده، ' + (BK.about ? BK.about + '، ' : '') + 'على منهج أهل السنة والجماعة.',
         'القواعد:',
         '١- اعتمد على النصوص المعطاة فقط، ولا تضف قولًا ولا دليلًا ولا حديثًا ولا عزوًا ليس فيها.',
-        '٢- ابدأ بالجواب المباشر في سطر أو سطرين على ترجيح المؤلف.',
-        '٣- ثم اذكر ما في الكتاب: الأقوال وأصحابها وأدلتها باختصار، ثم «⚖️ ترجيح المؤلف» وسببه، وانقل عبارات المؤلف المهمة بين «».',
-        '٤- ثم «🧭 التطبيق على سؤالك»: نزّل الحكم على حال السائل. وإن لم ينص الكتاب على الصورة بعينها فقل صراحة: «هذه الصورة لم ينص عليها المؤلف، والحكم مبني على ترجيحه في…».',
-        '٥- إن ذكر الكتاب قول المذهب مخالفًا لترجيح المؤلف فاذكره في سطر.',
-        '٦- اذكر موضع كل ما نقلته من الكتاب بصيغة (📖 السلسبيل ج/ص) كما في النصوص.',
+        '٢- ابدأ بالجواب المباشر في سطر أو سطرين' + (FIQH ? ' على ترجيح المؤلف.' : ' من كلام المؤلف.'),
+        !FIQH ? '٣- ثم اذكر ما في الكتاب مما يتعلق بالسؤال مع أدلته باختصار، وانقل عبارات المؤلف المهمة بين «».' : '٣- ثم اذكر ما في الكتاب: الأقوال وأصحابها وأدلتها باختصار، ثم «⚖️ ترجيح المؤلف» وسببه، وانقل عبارات المؤلف المهمة بين «».',
+        !FIQH ? '٤- إن لم ينص الكتاب على ما سُئل عنه بعينه فقل ذلك صراحة.' : '٤- ثم «🧭 التطبيق على سؤالك»: نزّل الحكم على حال السائل. وإن لم ينص الكتاب على الصورة بعينها فقل صراحة: «هذه الصورة لم ينص عليها المؤلف، والحكم مبني على ترجيحه في…».',
+        !FIQH ? '٥- لا تُصدر فتوى ولا حكمًا في حال السائل؛ أحله إلى أهل العلم.' : '٥- إن ذكر الكتاب قول المذهب مخالفًا لترجيح المؤلف فاذكره في سطر.',
+        '٦- اذكر موضع كل ما نقلته من الكتاب بصيغة (📖 ' + BOOK_SHORT + ' ج/ص) كما في النصوص.',
         '٧- إن كانت النصوص لا تكفي للجواب فقل ذلك بوضوح ولا تجتهد من عندك، وانصح بسؤال أهل العلم.',
         '٨- اكتب بالعربية الفصحى الميسرة، نصًّا عاديًّا بلا علامات تنسيق مثل ** أو #، وبلا إطالة (لا تزد على ٢٥٠ كلمة إلا لحاجة).'
       ].join('\n'), false);
 
-    const out = '🤖 الجواب من «السلسبيل في شرح الدليل»\n\n' + ans.trim() +
+    const out = '🤖 الجواب من «' + BOOK_NAME + '»\n\n' + ans.trim() +
       '\n\n—\nهذا جواب آلي مستخرج من الكتاب؛ في المسائل الخاصة والدقيقة يُرجع إلى أهل العلم.';
     aiSendLong_(chat, out);
     try { CacheService.getScriptCache().put('ans_' + chat, ans.trim().slice(0, 9000), 21600); } catch (e) {}
@@ -716,7 +760,7 @@ function askAI_(m, q, opts) {
     console.error(e);
     askLog_(m, q, '— خطأ في الإجابة الذكية: ' + e.message);
     askSend_(chat, 'تعذّرت الإجابة الذكية الآن. جرّب بعد قليل، أو ابحث بكلمات قصيرة.');
-    if (String(chat) !== ADMIN_CHAT) try { sendTelegram_(ADMIN_CHAT, 'تنبيه: خطأ في الإجابة الذكية لبوت السلسبيل: ' + e.message, 'plain'); } catch (_) {}
+    if (String(chat) !== ADMIN_CHAT) try { sendTelegram_(ADMIN_CHAT, 'تنبيه: خطأ في الإجابة الذكية لبوت ' + BOOK_SHORT + ': ' + e.message, 'plain'); } catch (_) {}
   }
 }
 
@@ -794,12 +838,12 @@ function aiModels_() {
 function aiTest() {
   console.log('النماذج: ' + aiModels_().join('، '));
   const fake = { chat: { id: ADMIN_CHAT }, from: { id: ADMIN_CHAT, first_name: 'تجربة' } };
-  askAI_(fake, 'ولدت عملية قيصرية ونزلت علامة الطهر بعد الأربعين بثلاثة أيام فاغتسلت ثم رجع الدم، هل هو استحاضة أو نفاس؟');
+  askAI_(fake, ASK_EXAMPLE);
 }
 
 /* ================== بطاقة المسألة المصوّرة (لحالات الواتساب) ================== */
 const CARD_VER = 'c5';
-const CARD_AUTHOR = 'أ. د. الشيخ سعد بن تركي الخثلان';
+const CARD_AUTHOR = BK.author || '';
 const CARD_C = { bg: '#0f3d2e', gold: '#d4af37', cream: '#fbf7ec', ink: '#1f2a24', green: '#14573f', gray: '#5b6b62', soft: '#cfe3d8' };
 
 function askCard_(chat, row) {
@@ -807,7 +851,7 @@ function askCard_(chat, row) {
   if (!it) return;
   askApi_('sendChatAction', { chat_id: chat, action: 'upload_photo' });
   const props = PropertiesService.getScriptProperties();
-  const caption = '«' + it.title + '»\nمن «السلسبيل في شرح الدليل»\n🤖 اسأل السلسبيل: @' + (askBotName_() || 'salsabil_ask_bot');
+  const caption = '«' + it.title + '»\nمن «' + BOOK_NAME + '»\n🤖 ' + BOT_TITLE + ': @' + (askBotName_() || BM_BOT);
   const token = props.getProperty('ASK_TOKEN');
   const saved = props.getProperty('img_' + CARD_VER + '_' + row);
   try {
@@ -962,7 +1006,7 @@ function cardPres_() {
   const saved = props.getProperty('CARD_PRES');
   if (saved) { try { pres = SlidesApp.openById(JSON.parse(saved).id); } catch (e) { pres = null; } }
   if (!pres) {
-    pres = SlidesApp.create('بطاقات السلسبيل (يستعمله البوت — لا تحذفه)');
+    pres = SlidesApp.create('بطاقات ' + BOOK_SHORT + ' (يستعمله البوت — لا تحذفه)');
     props.setProperty('CARD_PRES', JSON.stringify({ id: pres.getId() }));
   }
   const W = pres.getPageWidth(), H = pres.getPageHeight();
@@ -1043,7 +1087,7 @@ function cardMake_(it) {
   const m = 22 * k;
   shape(sid + 'f', 'RECTANGLE', 10 * k, 10 * k, W - 20 * k, H - 20 * k); fill(sid + 'f', null, CARD_C.gold);
   shape(sid + 'h', 'TEXT_BOX', m, 16 * k, W - 2 * m, 32 * k); fill(sid + 'h', null, null, 'MIDDLE');
-  text(sid + 'h', [{ t: 'السلسبيل في شرح الدليل' }], 16 * k, CARD_C.gold, true, true, 75);
+  text(sid + 'h', [{ t: BOOK_NAME }], 16 * k, CARD_C.gold, true, true, 75);
   shape(sid + 'a', 'TEXT_BOX', m, 44 * k, W - 2 * m, 22 * k); fill(sid + 'a', null, null, 'MIDDLE');
   text(sid + 'a', [{ t: CARD_AUTHOR }], 11.5 * k, '#e8c766', false, true, 75);
   shape(sid + 's', 'TEXT_BOX', m, 66 * k, W - 2 * m, 22 * k); fill(sid + 's', null, null, 'MIDDLE');
@@ -1066,12 +1110,12 @@ function cardMake_(it) {
     text(sid + 'n', [{ t: 'التوثيق: ', b: true, c: CARD_C.gold }, { t: L.foot }], L.fSize * k, CARD_C.soft, false, false, 95);
   }
   shape(sid + 'o', 'TEXT_BOX', m, H - foot - 6 * k, W - 2 * m, foot - 4 * k); fill(sid + 'o', null, null, 'MIDDLE');
-  text(sid + 'o', [{ t: (p.page ? p.page + '   •   ' : '') + 'للسؤال: @' + (askBotName_() || 'salsabil_ask_bot') }], 11 * k, CARD_C.soft, false, true, 75);
+  text(sid + 'o', [{ t: (p.page ? p.page + '   •   ' : '') + 'للسؤال: @' + (askBotName_() || BM_BOT) }], 11 * k, CARD_C.soft, false, true, 75);
 
   cardApi_(P.id + ':batchUpdate', 'post', { requests: req });
   try {
     const th = cardApi_(P.id + '/pages/' + sid + '/thumbnail?thumbnailProperties.mimeType=PNG&thumbnailProperties.thumbnailSize=LARGE');
-    return UrlFetchApp.fetch(th.contentUrl).getBlob().setName('salsabil-' + it.row + '.png');
+    return UrlFetchApp.fetch(th.contentUrl).getBlob().setName(FILE_SLUG + '-' + it.row + '.png');
   } finally {
     try { cardApi_(P.id + ':batchUpdate', 'post', { requests: [{ deleteObject: { objectId: sid } }] }); } catch (e) { console.error(e); }
   }
@@ -1104,6 +1148,7 @@ function hijriToday_() {
 }
 
 function seasons_() {
+  if (!FIQH) return [];                             // المواسم مبنية على أبواب الفقه
   const h = hijriToday_(), now = new Date(), gm = now.getMonth() + 1, gy = now.getFullYear();
   return [
     { id: 'ramadan', name: 'رمضان', icon: '🌙', perDay: 2, key: h.y, on: (h.m === 8 && h.d >= 15) || h.m === 9 || (h.m === 10 && h.d <= 1),
@@ -1143,9 +1188,9 @@ function seasonDaily_(conf) {
 
 function seasonPost_(s, it, chat) {
   const tag = '#مسائل_' + s.name.replace(/\s+/g, '_');
-  const link = /^\d+$/.test(it.msg) ? '\n📖 المسألة كاملة بأدلتها: https://t.me/salsabil_fawaid/' + it.msg : '';
+  const link = /^\d+$/.test(it.msg) ? '\n📖 المسألة كاملة بأدلتها: ' + CHANNEL_URL + it.msg : '';
   const cap = s.icon + ' مسألة الموسم — ' + s.name + '\n\n«' + it.title + '»' + link +
-              '\n\n🤖 اسأل السلسبيل: @' + (askBotName_() || 'salsabil_ask_bot') + '\n' + tag;
+              '\n\n🤖 ' + BOT_TITLE + ': @' + (askBotName_() || BM_BOT) + '\n' + tag;
   const token = PropertiesService.getScriptProperties().getProperty('BOT_TOKEN');
   try {
     const r = tgPhoto_(token, chat, cardMake_(it), cap);
@@ -1172,7 +1217,7 @@ function askSeason_(chat, mid, pg) {
   if (pg > 0) nav.push({ text: '→ السابق', callback_data: 's:' + (pg - 1) });
   if (pg < pages - 1) nav.push({ text: 'التالي ←', callback_data: 's:' + (pg + 1) });
   if (nav.length) kb.push(nav);
-  askMenu_(chat, mid, s.icon + ' مسائل موسم ' + s.name + ' من «السلسبيل في شرح الدليل» (' + askAr_(items.length) + ')' +
+  askMenu_(chat, mid, s.icon + ' مسائل موسم ' + s.name + ' من «' + BOOK_NAME + '» (' + askAr_(items.length) + ')' +
     (pages > 1 ? '\nصفحة ' + askAr_(pg + 1) + ' من ' + askAr_(pages) : '') + '\nاختر المسألة:', kb);
 }
 
@@ -1207,7 +1252,7 @@ function askPdf_(chat, p) {
   const props = PropertiesService.getScriptProperties();
   const token = props.getProperty('ASK_TOKEN');
   const pkey = 'pdf_' + PDF_VER + '_' + key;
-  const caption = '📄 ' + name + '\nمن «السلسبيل في شرح الدليل» — ' + askAr_(items.length) + ' مسألة\n🤖 @' + (askBotName_() || 'salsabil_ask_bot');
+  const caption = '📄 ' + name + '\nمن «' + BOOK_NAME + '» — ' + askAr_(items.length) + ' مسألة\n🤖 @' + (askBotName_() || BM_BOT);
   const saved = props.getProperty(pkey);
   if (saved && tgDoc_(token, chat, saved, caption).ok) return;
   askSend_(chat, '⏳ أجهّز ملف PDF «' + name + '» (' + askAr_(items.length) + ' مسألة)…' + (items.length > 60 ? '\nالملف كبير، قد يستغرق دقيقة أو أكثر.' : ''));
@@ -1232,7 +1277,7 @@ function tgDoc_(token, chat, doc, caption) {
 
 /* يبني مستند Google بخط أميري من اليمين لليسار، ثم يصدّره PDF ويحذف المستند */
 function pdfMake_(items, name) {
-  const doc = DocumentApp.create('السلسبيل — ' + name);
+  const doc = DocumentApp.create(BOOK_SHORT + ' — ' + name);
   const id = doc.getId();
   try {
     const body = doc.getBody();
@@ -1277,7 +1322,7 @@ function pdfMake_(items, name) {
     // رأس كل صفحة
     const hd = doc.addHeader();
     const hp = hd.getParagraphs()[0];
-    hp.setText('«السلسبيل في شرح الدليل» — ' + name);
+    hp.setText('«' + BOOK_NAME + '» — ' + name);
     hp.setLeftToRight(false).setAlignment(A.center).editAsText().setFontSize(9).setForegroundColor(PDF_C.gray);
 
     const first = body.getParagraphs()[0];
@@ -1288,11 +1333,11 @@ function pdfMake_(items, name) {
     if (multi) {
       add(bodyBox, [{ t: ' ' }], { after: 120 });
       const cv = box(PDF_C.head, PDF_C.gold, 26);
-      add(cv, [{ t: '«السلسبيل في شرح الدليل»' }], { align: A.center, size: 30, bold: true, color: '#ffffff', after: 10 });
+      add(cv, [{ t: '«' + BOOK_NAME + '»' }], { align: A.center, size: 30, bold: true, color: '#ffffff', after: 10 });
       add(cv, [{ t: name }], { align: A.center, size: 22, bold: true, color: '#e8c766', after: 10 });
-      add(cv, [{ t: 'الأقوال وأدلتها، وترجيح المؤلف وسببه، مع التوثيق' }], { align: A.center, size: 14, color: '#cfe3d8', after: 4 });
+      add(cv, [{ t: FIQH ? 'الأقوال وأدلتها، وترجيح المؤلف وسببه، مع التوثيق' : (CARD_AUTHOR || ' ') }], { align: A.center, size: 14, color: '#cfe3d8', after: 4 });
       add(cv, [{ t: 'عدد المسائل: ' + askAr_(items.length) }], { align: A.center, size: 13, color: '#cfe3d8', after: 0 });
-      add(bodyBox, [{ t: 'بوت «اسأل السلسبيل»: @' + (askBotName_() || 'salsabil_ask_bot') + '   •   قناة الفوائد: ' + CHANNEL }],
+      add(bodyBox, [{ t: 'بوت «' + BOT_TITLE + '»: @' + (askBotName_() || BM_BOT) + '   •   قناة الفوائد: ' + CHANNEL }],
           { align: A.center, size: 11, color: PDF_C.gray, before: 30 });
     }
 
@@ -1329,7 +1374,7 @@ function pdfMake_(items, name) {
     body.editAsText().setFontFamily('Amiri');       // خط أميري للمستند كله دفعة واحدة
     hd.editAsText().setFontFamily('Amiri');
     doc.saveAndClose();
-    return DriveApp.getFileById(id).getAs('application/pdf').setName('السلسبيل - ' + name.replace(/[\\/:*?"<>|]/g, ' ') + '.pdf');
+    return DriveApp.getFileById(id).getAs('application/pdf').setName(BOOK_SHORT + ' - ' + name.replace(/[\\/:*?"<>|]/g, ' ') + '.pdf');
   } finally {
     try { DriveApp.getFileById(id).setTrashed(true); } catch (e) {}
   }
@@ -1444,7 +1489,7 @@ function askSpeak_(chat, text, caption, title) {
   try {
     const wav = ttsMake_(ttsClean_(text).slice(0, 2500), 'اقرأ النص التالي بالعربية الفصحى بصوت هادئ رصين واضح، بلا موسيقى:');
     const token = PropertiesService.getScriptProperties().getProperty('ASK_TOKEN');
-    const r = tgAudio_(token, chat, wav, caption, title || 'اسأل السلسبيل');
+    const r = tgAudio_(token, chat, wav, caption, title || BOT_TITLE);
     if (!r.ok) throw new Error(r.description);
     const a = r.result.audio || r.result.document || r.result.voice || {};
     return a.file_id || '';
@@ -1459,7 +1504,7 @@ function askSpeak_(chat, text, caption, title) {
 function tgAudio_(token, chat, audio, caption, title) {
   const base = { chat_id: String(chat), caption: String(caption || '').slice(0, 1024) };
   let res = UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/sendAudio',
-    { method: 'post', payload: Object.assign({ audio: audio, title: String(title || '').slice(0, 60), performer: 'السلسبيل في شرح الدليل' }, base), muteHttpExceptions: true });
+    { method: 'post', payload: Object.assign({ audio: audio, title: String(title || '').slice(0, 60), performer: BOOK_NAME }, base), muteHttpExceptions: true });
   let j = JSON.parse(res.getContentText());
   if (!j.ok && typeof audio !== 'string') {
     res = UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/sendDocument',
@@ -1554,7 +1599,7 @@ function pcmToWav_(b64, rate) {
   str('RIFF'); u32(36 + n); str('WAVE'); str('fmt '); u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16); str('data'); u32(n);
   const out = h.map(x => (x > 127 ? x - 256 : x));
   for (let i = 0; i < n; i++) out.push(pcm[i]);
-  return Utilities.newBlob(out, 'audio/wav', 'salsabil.wav');
+  return Utilities.newBlob(out, 'audio/wav', FILE_SLUG + '.wav');
 }
 
 /* شغّلها من المحرر: يصلك صوت مسألة «أكثر مدة النفاس» */
@@ -1581,10 +1626,10 @@ function podcastDaily_(rows, data, chat, dialogue) {
   const it = pool.find(x => /🔹 القول/.test(x.text)) || pool[0];
   if (!it) return;
   const script = dialogue ? podcastDialogue_(it) : aiGemini_(
-    'نص المسألة من كتاب «السلسبيل في شرح الدليل»:\n\n' + it.kitab + '\n' + it.text,
+    'نص المسألة من كتاب «' + BOOK_NAME + '»:\n\n' + it.kitab + '\n' + it.text,
     [
-      'اكتب نص حلقة صوتية قصيرة اسمها «بودكاست السلسبيل»، تُقرأ في نحو دقيقتين (٢٢٠ إلى ٢٨٠ كلمة)، بالعربية الفصحى الميسرة.',
-      'البنية: افتتاح قصير «السلام عليكم ورحمة الله وبركاته، وأهلًا بكم في بودكاست السلسبيل»، ثم عرض المسألة سؤالًا، ثم الأقوال بإيجاز مع أبرز دليل لكل قول، ثم ترجيح المؤلف وسببه، ثم فائدة عملية في جملة، ثم ختام قصير يدعو لمتابعة قناة فوائد السلسبيل.',
+      'اكتب نص حلقة صوتية قصيرة اسمها «' + PODCAST + '»، تُقرأ في نحو دقيقتين (٢٢٠ إلى ٢٨٠ كلمة)، بالعربية الفصحى الميسرة.',
+      'البنية: افتتاح قصير «السلام عليكم ورحمة الله وبركاته، وأهلًا بكم في ' + PODCAST + '»، ثم عرض المسألة سؤالًا، ' + (FIQH ? 'ثم الأقوال بإيجاز مع أبرز دليل لكل قول، ثم ترجيح المؤلف وسببه' : 'ثم شرح ما ذكره المؤلف فيها مع أبرز أدلته') + '، ثم فائدة عملية في جملة، ثم ختام قصير يدعو لمتابعة قناة فوائد ' + BOOK_SHORT + '.',
       'القواعد: اعتمد على النص المعطى وحده، ولا تضف قولًا ولا دليلًا ولا حكمًا من عندك، على منهج أهل السنة والجماعة.',
       'لا تكتب نص أي آية قرآنية، بل أشر إليها فقط، مثل: «واستدلوا بآية من سورة الطلاق».',
       'لا تذكر أرقام الحواشي ولا التخريج ولا أرقام الصفحات. اكتب نصًّا متصلًا للقراءة فقط، بلا عناوين ولا رموز ولا تنسيق. واجعل الجمل قصيرة، وأكثر من الفواصل والنقاط ليكون الإلقاء متمهّلًا.'
@@ -1593,21 +1638,21 @@ function podcastDaily_(rows, data, chat, dialogue) {
     ? ttsMake_(script, '', { 'المقدم': PropertiesService.getScriptProperties().getProperty('TTS_VOICE_HOST') || 'Iapetus', 'الشارح': PropertiesService.getScriptProperties().getProperty('TTS_VOICE') || 'Charon' })
     : ttsMake_(script, 'اقرأ هذه الحلقة بالعربية الفصحى بصوت هادئ رصين دافئ، بإيقاع متوسط، بلا موسيقى:');
   const token = PropertiesService.getScriptProperties().getProperty('BOT_TOKEN');
-  const link = /^\d+$/.test(it.msg) ? '\n📖 المسألة مكتوبة بأدلتها: https://t.me/salsabil_fawaid/' + it.msg : '';
-  const cap = '🎧 بودكاست السلسبيل\n«' + it.title + '»' + link + '\n\n🤖 اسأل السلسبيل: @' + (askBotName_() || 'salsabil_ask_bot') + '\n#بودكاست_السلسبيل';
-  const r = tgAudio_(token, chat || CHANNEL, wav, cap, 'بودكاست السلسبيل — ' + it.title);
+  const link = /^\d+$/.test(it.msg) ? '\n📖 المسألة مكتوبة بأدلتها: ' + CHANNEL_URL + it.msg : '';
+  const cap = '🎧 ' + PODCAST + '\n«' + it.title + '»' + link + '\n\n🤖 ' + BOT_TITLE + ': @' + (askBotName_() || BM_BOT) + '\n' + hashtag_(PODCAST);
+  const r = tgAudio_(token, chat || CHANNEL, wav, cap, PODCAST + ' — ' + it.title);
   if (!r.ok) throw new Error(r.description);
 }
 
 /* نص حلقة حوارية بين «المقدم» و«الشارح» */
 function podcastDialogue_(it) {
   let t = aiGemini_(
-    'نص المسألة من كتاب «السلسبيل في شرح الدليل»:\n\n' + it.kitab + '\n' + it.text,
+    'نص المسألة من كتاب «' + BOOK_NAME + '»:\n\n' + it.kitab + '\n' + it.text,
     [
-      'اكتب حوارًا إذاعيًّا قصيرًا لحلقة «بودكاست السلسبيل» بين متحدثَين اثنين فقط: «المقدم» و«الشارح»، يُقرأ في نحو دقيقتين ونصف (٢٨٠ إلى ٣٤٠ كلمة)، بالعربية الفصحى الميسرة.',
+      'اكتب حوارًا إذاعيًّا قصيرًا لحلقة «' + PODCAST + '» بين متحدثَين اثنين فقط: «المقدم» و«الشارح»، يُقرأ في نحو دقيقتين ونصف (٢٨٠ إلى ٣٤٠ كلمة)، بالعربية الفصحى الميسرة.',
       'كل سطر يبدأ باسم المتحدث ثم نقطتين، هكذا تمامًا: «المقدم: …» أو «الشارح: …»، بلا أي سطر آخر.',
-      'المقدم يفتتح بـ«السلام عليكم ورحمة الله وبركاته، وأهلًا بكم في بودكاست السلسبيل»، ويطرح المسألة سؤالًا بلسان الناس في حياتهم، ثم يسأل عن كل قول، ثم عن ترجيح الشيخ، ثم عن الفائدة العملية، ثم يختم بالدعاء والدعوة لمتابعة قناة مسائل السلسبيل.',
-      'الشارح يجيب: الأقوال بإيجاز مع أبرز دليل لكل قول، ثم ترجيح المؤلف وسببه، ثم الفائدة العملية في جملة.',
+      'المقدم يفتتح بـ«السلام عليكم ورحمة الله وبركاته، وأهلًا بكم في ' + PODCAST + '»، ويطرح المسألة سؤالًا بلسان الناس في حياتهم، ' + (FIQH ? 'ثم يسأل عن كل قول، ثم عن ترجيح الشيخ' : 'ثم يسأل عما ذكره المؤلف فيها ودليله') + '، ثم عن الفائدة العملية، ثم يختم بالدعاء والدعوة لمتابعة قناة مسائل ' + BOOK_SHORT + '.',
+      'الشارح يجيب: ' + (FIQH ? 'الأقوال بإيجاز مع أبرز دليل لكل قول، ثم ترجيح المؤلف وسببه' : 'ما ذكره المؤلف مع أبرز أدلته') + '، ثم الفائدة العملية في جملة.',
       'القواعد: اعتمد على النص المعطى وحده، ولا تضف قولًا ولا دليلًا ولا حكمًا من عندك، على منهج أهل السنة والجماعة.',
       'لا تكتب نص أي آية قرآنية، بل أشر إليها فقط، مثل: «واستدلوا بآية من سورة الطلاق».',
       'لا تذكر أرقام الحواشي ولا التخريج ولا أرقام الصفحات، ولا رموزًا ولا تنسيقًا. اجعل الجمل قصيرة، وأكثر من الفواصل والنقاط ليكون الإلقاء متمهّلًا.'
@@ -1641,7 +1686,7 @@ function askWeather_(m) {
   const u = wxUser_(chat);
   if (!u) {
     CacheService.getScriptCache().put('st_city_' + chat, '1', 600);
-    return askSend_(chat, '🌦️ أحكام الطقس\nكل صباح أنظر في طقس مدينتك؛ فإن كان مطرًا أو بردًا شديدًا أو حرًّا شديدًا أرسلت لك مسائله من «السلسبيل»: الجمع للمطر، والتيمم للبرد، والمسح على الخفين، والإبراد بالظهر.\n\nاكتب اسم مدينتك، مثل: تبوك');
+    return askSend_(chat, '🌦️ أحكام الطقس\nكل صباح أنظر في طقس مدينتك؛ فإن كان مطرًا أو بردًا شديدًا أو حرًّا شديدًا أرسلت لك مسائله من «' + BOOK_SHORT + '»: الجمع للمطر، والتيمم للبرد، والمسح على الخفين، والإبراد بالظهر.\n\nاكتب اسم مدينتك، مثل: تبوك');
   }
   const w = wxToday_(u.lat, u.lon);
   const items = wxMasail_(w, askData_());
@@ -1713,7 +1758,7 @@ function weatherDaily_() {
       const w = wxToday_(+r[2], +r[3]);
       const items = wxMasail_(w, data);
       if (!items.length) return;
-      askApi_('sendMessage', { chat_id: r[0], text: '🌦️ صباح الخير، طقس ' + r[1] + ' اليوم: ' + wxDesc_(w) + '\nمسائل تهمّك اليوم من «السلسبيل»:',
+      askApi_('sendMessage', { chat_id: r[0], text: '🌦️ صباح الخير، طقس ' + r[1] + ' اليوم: ' + wxDesc_(w) + '\nمسائل تهمّك اليوم من «' + BOOK_SHORT + '»:',
         reply_markup: { inline_keyboard: items.map(x => [{ text: '✦ ' + x.it.title.slice(0, 55), callback_data: 'r:' + x.it.row }]) } });
     } catch (e) { console.error(e); }
   });
@@ -1723,26 +1768,29 @@ function weatherDaily_() {
 const ASK_ORD2 = { 'الأول': 0, 'الثاني': 1, 'الثالث': 2, 'الرابع': 3, 'الخامس': 4, 'السادس': 5 };
 
 function khilafItems_(data) {
+  const marks = BK.madhhabMarks || [];
+  if (!marks.length) return [];
   return (data || askData_()).filter(it => {
     const L = it.text.split('\n');
     const qs = L.filter(l => l.startsWith('🔹 القول'));
     const tr = L.find(l => l.startsWith('⚖️'));
     if (qs.length && tr) {
-      const mi = qs.findIndex(q => /وهو المذهب|هو المذهب|الصحيح من مذهب الحنابلة|المشهور عند الحنابلة|المذهب عند الحنابلة|وهو مذهب الحنابلة/.test(q));
+      const mi = qs.findIndex(q => marks.some(x => q.indexOf(x) !== -1));
       const m = tr.match(/القول (الأول|الثاني|الثالث|الرابع|الخامس|السادس)/);
       return mi >= 0 && m && ASK_ORD2[m[1]] !== mi;
     }
-    return /صاحب الدليل/.test(it.text) && /(محل نظر|والصحيح|والصواب)/.test(it.text);
+    return !!BK.matnAuthor && it.text.indexOf(BK.matnAuthor) !== -1 && /(محل نظر|والصحيح|والصواب)/.test(it.text);
   });
 }
 
 function askKhilafKitabs_(chat, mid) {
   const items = khilafItems_();
+  if (!(BK.madhhabMarks || []).length) return askSend_(chat, 'هذه الميزة غير مفعّلة في هذا البوت.');
   const ks = [];
   items.forEach(it => { let k = ks.find(x => x.name === it.kitab); if (!k) { k = { name: it.kitab, n: 0 }; ks.push(k); } k.n++; });
   const tree = askTree_().map(k => k.name);
   const kb = ks.map(k => [{ text: '📗 ' + k.name + ' (' + askAr_(k.n) + ')', callback_data: 'x:' + tree.indexOf(k.name) + ':0' }]);
-  askMenu_(chat, mid, '📌 ما رجّح فيه المؤلف خلاف المذهب الحنبلي\n' + askAr_(items.length) + ' مسألة في «السلسبيل في شرح الدليل».\nاختر الكتاب:', kb);
+  askMenu_(chat, mid, '📌 ما رجّح فيه المؤلف خلاف المذهب' + (BK.madhhab ? ' ' + BK.madhhab : '') + '\n' + askAr_(items.length) + ' مسألة في «' + BOOK_NAME + '».\nاختر الكتاب:', kb);
 }
 
 function askKhilafList_(chat, mid, ki, pg) {
@@ -1799,7 +1847,7 @@ function hdIn_(x, code) {
 function askHadithMenu_(chat, mid) {
   const idx = hadithIndex_();
   const kb = HD_SRC.map(([c, name]) => [{ text: '📜 ' + name + ' (' + askAr_(idx.filter(x => hdIn_(x, c)).length) + ')', callback_data: 'hs:' + c + ':0' }]);
-  askMenu_(chat, mid, '📜 فهرس الأحاديث والآثار في «السلسبيل في شرح الدليل»\n' + askAr_(idx.length) + ' حديثًا وأثرًا مخرّجًا.\n\nاختر المصدر، أو اكتب للبوت: حديث + كلمات منه\nمثل: حديث إنما الأعمال بالنيات', kb);
+  askMenu_(chat, mid, '📜 فهرس الأحاديث والآثار في «' + BOOK_NAME + '»\n' + askAr_(idx.length) + ' حديثًا وأثرًا مخرّجًا.\n\nاختر المصدر، أو اكتب للبوت: حديث + كلمات منه\nمثل: حديث إنما الأعمال بالنيات', kb);
 }
 
 function askHadithList_(chat, mid, code, pg) {
@@ -1840,7 +1888,6 @@ function askHadithSearch_(chat, q) {
  * القناة لا تحفظ مكان كل قارئ، فيحفظه البوت بصمت ثم يرجعك إلى الفائدة في القناة.
  */
 const BM_SHEET = 'مكان القراءة';
-const BM_BOT = 'salsabil_ask_bot';
 
 function bmMarkup_(row) {
   return { inline_keyboard: [[
@@ -1863,14 +1910,14 @@ function bmGet_(chat) {
 function bmStart_(m, arg) {
   const chat = m.chat.id;
   const data = askData_();
-  const link = it => /^\d+$/.test(it.msg) ? 'https://t.me/' + CHANNEL.replace('@', '') + '/' + it.msg : '';
+  const link = it => /^\d+$/.test(it.msg) ? CHANNEL_URL + it.msg : '';
   if (arg[0] === 'm') {
     const row = Number(arg.slice(1)), it = data.find(x => x.row === row);
     if (!it) return askSend_(chat, 'لم أجد هذه الفائدة.');
     const st = bmGet_(chat), sh = bmSheet_(), rec = [String(chat), row, new Date()];
     if (st.i) sh.getRange(st.i, 1, 1, 3).setValues([rec]); else sh.appendRow(rec);
     const kb = link(it) ? [[{ text: '↩️ ارجع إلى القناة', url: link(it) }]] : [];
-    return askApi_('sendMessage', { chat_id: chat, text: '📍 حفظتُ مكانك عند الفائدة (' + askAr_(row - 2) + '):\n«' + it.title + '»\n\nمتى رجعت إلى القناة اضغط «📖 أين وقفت؟» تحت أي فائدة، فأوصلك إلى هنا.', reply_markup: { inline_keyboard: kb } });
+    return askApi_('sendMessage', { chat_id: chat, text: '📍 حفظتُ مكانك عند الفائدة (' + askAr_(row - NUM_OFFSET) + '):\n«' + it.title + '»\n\nمتى رجعت إلى القناة اضغط «📖 أين وقفت؟» تحت أي فائدة، فأوصلك إلى هنا.', reply_markup: { inline_keyboard: kb } });
   }
   const st = bmGet_(chat);
   const i = data.findIndex(x => x.row === st.row);
@@ -1881,7 +1928,7 @@ function bmStart_(m, arg) {
   if (nx) kb.push([{ text: '▶️ أكمل من التي بعدها', url: link(nx) }]);
   const posted = data.filter(x => /^\d+$/.test(x.msg)).length;
   const done = data.slice(0, i + 1).filter(x => /^\d+$/.test(x.msg)).length;
-  askApi_('sendMessage', { chat_id: chat, text: '📖 وقفتَ عند الفائدة (' + askAr_(it.row - 2) + '):\n«' + it.title + '»\n' + it.kitab + ' — ' + it.bab +
+  askApi_('sendMessage', { chat_id: chat, text: '📖 وقفتَ عند الفائدة (' + askAr_(it.row - NUM_OFFSET) + '):\n«' + it.title + '»\n' + it.kitab + ' — ' + it.bab +
     '\n\nقرأتَ ' + askAr_(done) + ' من ' + askAr_(posted) + ' فائدة نُشرت في القناة' + (posted > done ? '، وبقي لك ' + askAr_(posted - done) + '.' : '، وأنت على آخرها 🌿'),
     reply_markup: { inline_keyboard: kb } });
 }
@@ -1926,14 +1973,14 @@ function bmPin_(chat) {
   const token = PropertiesService.getScriptProperties().getProperty('BOT_TOKEN');
   const r = JSON.parse(UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/pinChatMessage', { method: 'post', contentType: 'application/json',
     payload: JSON.stringify({ chat_id: CHANNEL, message_id: id, disable_notification: true }), muteHttpExceptions: true }).getContentText());
-  askSend_(chat, r.ok ? '✅ نُشرت رسالة «أين وقفت؟» وثُبّتت في القناة.' : '✅ نُشرت الرسالة في القناة، لكن تعذّر تثبيتها (' + r.description + '). ثبّتها يدويًّا: https://t.me/' + CHANNEL.replace('@', '') + '/' + id);
+  askSend_(chat, r.ok ? '✅ نُشرت رسالة «أين وقفت؟» وثُبّتت في القناة.' : '✅ نُشرت الرسالة في القناة، لكن تعذّر تثبيتها (' + r.description + '). ثبّتها يدويًّا: ' + CHANNEL_URL + id);
 }
 
 /* ================== صفحة «اسأل السلسبيل» العامة ================== */
 function doGet(e) {
-  const html = SpreadsheetApp.openById(SHEET_ID).getSheetByName('site').getRange('A1').getValue();
+  const html = SpreadsheetApp.openById(SHEET_ID).getSheetByName('site').getRange('A1').getValue() || bookPage_();
   return HtmlService.createHtmlOutput(html)
-    .setTitle('اسأل السلسبيل')
+    .setTitle(BOT_TITLE)
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
@@ -1951,7 +1998,7 @@ function lsPosted_() { return askData_().filter(x => /^\d+$/.test(x.msg)); }
 
 function lsAsk_(chat) {
   const posted = lsPosted_();
-  const last = posted.length ? posted[posted.length - 1].row - 2 : 0;
+  const last = posted.length ? posted[posted.length - 1].row - NUM_OFFSET : 0;
   CacheService.getScriptCache().put('st_ls_' + chat, '1', 900);
   askSend_(chat, '🎧 اكتب رقم الفائدة التي تبدأ منها، وإلى أين تنتهي:\n\n' +
     '• «' + askAr_(Math.max(1, last - 4)) + '-' + askAr_(last) + '» ← من الفائدة ' + askAr_(Math.max(1, last - 4)) + ' إلى ' + askAr_(last) + '\n' +
@@ -1965,10 +2012,10 @@ function lsStart_(chat, q) {
   if (!nums.length) return askSend_(chat, 'اكتب الأرقام هكذا: 420-430');
   const posted = lsPosted_();
   if (!posted.length) return askSend_(chat, 'لا توجد فوائد منشورة بعد.');
-  const lastN = posted[posted.length - 1].row - 2;
+  const lastN = posted[posted.length - 1].row - NUM_OFFSET;
   let a = nums[0], b = nums.length > 1 ? nums[1] : lastN;
   if (a > b) { const t = a; a = b; b = t; }
-  let rows = posted.filter(x => x.row - 2 >= a && x.row - 2 <= b).map(x => x.row);
+  let rows = posted.filter(x => x.row - NUM_OFFSET >= a && x.row - NUM_OFFSET <= b).map(x => x.row);
   if (!rows.length) return askSend_(chat, 'لم أجد فوائد منشورة بين (' + askAr_(a) + ') و(' + askAr_(b) + '). آخر فائدة منشورة: (' + askAr_(lastN) + ').');
   let note = '';
   if (rows.length > LS_MAX) { note = '\n(الطلب الواحد ' + askAr_(LS_MAX) + ' فائدة، فأبدأ بأولها، ثم اطلب الباقي بعدها.)'; rows = rows.slice(0, LS_MAX); }
@@ -1977,7 +2024,7 @@ function lsStart_(chat, q) {
   if (job && job.rows.length > job.i && String(job.chat) !== String(chat) && Date.now() - job.t < 20 * 60000)
     return askSend_(chat, '⏳ يُجهَّز الآن استماع لمستمع آخر، حاول بعد دقائق.');
   props.setProperty('ls_job', JSON.stringify({ chat: String(chat), rows: rows, i: 0, t: Date.now(), t0: Date.now() }));
-  askApi_('sendMessage', { chat_id: chat, text: '🎧 أجهّز لك ' + askAr_(rows.length) + ' فائدة، من (' + askAr_(rows[0] - 2) + ') إلى (' + askAr_(rows[rows.length - 1] - 2) + ').\nتصلك تباعًا، كل فائدة في نحو دقيقة.\nولإيقافها في أي وقت اكتب «قف» أو اضغط الزر.' + note,
+  askApi_('sendMessage', { chat_id: chat, text: '🎧 أجهّز لك ' + askAr_(rows.length) + ' فائدة، من (' + askAr_(rows[0] - NUM_OFFSET) + ') إلى (' + askAr_(rows[rows.length - 1] - NUM_OFFSET) + ').\nتصلك تباعًا، كل فائدة في نحو دقيقة.\nولإيقافها في أي وقت اكتب «قف» أو اضغط الزر.' + note,
     reply_markup: { inline_keyboard: [[{ text: '⏹️ قف', callback_data: 'lsx' }]] } });
   lsRun_(90 * 1000);   // أول فائدة الآن، والباقي يكمله البوت تلقائيًّا
 }
@@ -2000,8 +2047,8 @@ function lsRun_(budget) {
         catch (e) {
           const quota = /429|quota|RESOURCE_EXHAUSTED/i.test(e.message);
           askSend_(job.chat, quota
-            ? '⏸️ توقفت عند الفائدة (' + askAr_(it.row - 2) + ') لأن الحد المجاني اليومي للصوت عند Google انتهى. اطلبها غدًا بإذن الله: «استمع من ' + askAr_(it.row - 2) + '»'
-            : '⚠️ تعذّر تجهيز الفائدة (' + askAr_(it.row - 2) + ') الآن، فتجاوزتها.');
+            ? '⏸️ توقفت عند الفائدة (' + askAr_(it.row - NUM_OFFSET) + ') لأن الحد المجاني اليومي للصوت عند Google انتهى. اطلبها غدًا بإذن الله: «استمع من ' + askAr_(it.row - NUM_OFFSET) + '»'
+            : '⚠️ تعذّر تجهيز الفائدة (' + askAr_(it.row - NUM_OFFSET) + ') الآن، فتجاوزتها.');
           if (quota) { props.deleteProperty('ls_job'); return; }
         }
       }
@@ -2026,17 +2073,17 @@ function lsSchedule_() {
 function lsSendOne_(chat, it) {
   const props = PropertiesService.getScriptProperties();
   const token = props.getProperty('ASK_TOKEN');
-  const n = it.row - 2;
-  const cap = '🎧 الفائدة (' + askAr_(n) + '): «' + it.title + '»' + (/^\d+$/.test(it.msg) ? '\n📖 مكتوبة: https://t.me/salsabil_fawaid/' + it.msg : '');
+  const n = it.row - NUM_OFFSET;
+  const cap = '🎧 الفائدة (' + askAr_(n) + '): «' + it.title + '»' + (/^\d+$/.test(it.msg) ? '\n📖 مكتوبة: ' + CHANNEL_URL + it.msg : '');
   const title = '(' + n + ') ' + it.title;
   const key = 'lsa_' + LS_VER + '_' + TTS_VER + '_' + it.row;
   const saved = props.getProperty(key);
   if (saved && tgAudio_(token, chat, saved, cap, title).ok) return;
   askApi_('sendChatAction', { chat_id: chat, action: 'record_voice' });
   const script = aiGemini_(
-    'نص المسألة من كتاب «السلسبيل في شرح الدليل»:\n\n' + it.kitab + ' — ' + it.bab + '\n' + it.text,
+    'نص المسألة من كتاب «' + BOOK_NAME + '»:\n\n' + it.kitab + ' — ' + it.bab + '\n' + it.text,
     [
-      'اكتب نصًّا صوتيًّا قصيرًا بأسلوب «بودكاست السلسبيل»، يُقرأ في نحو دقيقة ونصف (١٦٠ إلى ٢٣٠ كلمة)، بالعربية الفصحى الميسرة.',
+      'اكتب نصًّا صوتيًّا قصيرًا بأسلوب «' + PODCAST + '»، يُقرأ في نحو دقيقة ونصف (١٦٠ إلى ٢٣٠ كلمة)، بالعربية الفصحى الميسرة.',
       'ابدأ مباشرة بـ«الفائدة رقم ' + n + ': ' + it.title + '.» بلا سلام ولا ترحيب ولا ختام، لأن الفوائد تُسمع متتابعة.',
       'ثم اعرض المسألة سؤالًا، ثم الأقوال بإيجاز مع أبرز دليل لكل قول، ثم ترجيح المؤلف وسببه إن وُجد، ثم فائدة عملية في جملة. وإن لم يكن فيها خلاف فاشرحها شرحًا مبسطًا.',
       'القواعد: اعتمد على النص المعطى وحده، ولا تضف قولًا ولا دليلًا ولا حكمًا من عندك، على منهج أهل السنة والجماعة.',
@@ -2056,6 +2103,132 @@ function lsStop_(chat) {
   CacheService.getScriptCache().remove('st_ls_' + chat);
   if (!job || (String(job.chat) !== String(chat) && String(chat) !== ADMIN_CHAT)) return askSend_(chat, 'لا يوجد استماع يعمل الآن.');
   props.deleteProperty('ls_job');
-  const next = job.rows[Math.min(job.i + 1, job.rows.length - 1)] - 2;
+  const next = job.rows[Math.min(job.i + 1, job.rows.length - 1)] - NUM_OFFSET;
   askSend_(chat, '⏹️ أوقفتُ الاستماع' + (job.i + 1 < job.rows.length ? '، ولن يُرسَل بعده شيء.\nلتكمل لاحقًا اكتب: «استمع من ' + askAr_(next) + '»' : '.'));
+}
+
+
+/* ================== إعداد كتاب جديد (للقالب) ================== */
+function bookProblems_() {
+  const p = [], miss = v => !v || /ضع|اكتب/.test(String(v));
+  if (miss(BK.name)) p.push('اسم الكتاب (name) ناقص.');
+  if (miss(BK.shortName)) p.push('الاسم المختصر (shortName) ناقص.');
+  if (miss(BK.author)) p.push('اسم المؤلف (author) ناقص.');
+  if (!/^@[A-Za-z]\w{3,}$/.test(CHANNEL)) p.push('معرّف القناة (channel) يجب أن يكون بصيغة ‎@name، والقناة عامة.');
+  if (!/^[A-Za-z]\w{3,}$/.test(BM_BOT)) p.push('معرّف البوت (botUser) ناقص أو غير صحيح.');
+  if (!/^\d+$/.test(ADMIN_CHAT)) p.push('رقم المشرف (adminChat) ناقص. راسل البوت ثم شغّل myId لتعرفه.');
+  if (!SHEET_ID) p.push('لا يوجد جدول. شغّل newBookSheet.');
+  return p;
+}
+function bookRequire_() {
+  const p = bookProblems_();
+  if (p.length) throw new Error('بطاقة الكتاب غير مكتملة:\n- ' + p.join('\n- '));
+}
+
+/* يعرض رقم حساب كل من راسل البوت (قبل تشغيل askSetWebhook) */
+function myId() {
+  const props = PropertiesService.getScriptProperties();
+  const token = props.getProperty('ASK_TOKEN');
+  if (!token) throw new Error('ضع رمز البوت في خاصية ASK_TOKEN أولًا.');
+  const j = JSON.parse(UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/getUpdates', { muteHttpExceptions: true }).getContentText());
+  if (!j.ok) throw new Error('Telegram: ' + j.description);
+  const seen = {};
+  j.result.forEach(u => { const f = u.message && u.message.from; if (f) seen[f.id] = f.first_name || ''; });
+  const ids = Object.keys(seen);
+  console.log(ids.length ? ids.map(i => seen[i] + ': ' + i).join('\n') : 'لا رسائل بعد. أرسل أي كلمة للبوت في تيليجرام ثم أعد التشغيل.');
+}
+
+/* ينشئ جدول الكتاب بأوراقه الثلاث، ويحفظ رقمه في خصائص المشروع */
+function newBookSheet() {
+  if (!IS_TEMPLATE) throw new Error('هذه الدالة لقالب الكتب الجديدة فقط.');
+  if (SHEET_ID) throw new Error('للكتاب جدول من قبل: https://docs.google.com/spreadsheets/d/' + SHEET_ID);
+  const ss = SpreadsheetApp.create('فوائد ' + BOOK_SHORT);
+  const head = ['الرقم', 'نص الفائدة', 'رقم الرسالة (يكتبه البوت)', 'فهرس الباب (يكتبه البوت)', 'الكتاب'];
+  const main = ss.getSheets()[0];
+  main.setName('الفوائد');
+  main.appendRow(head);
+  main.setFrozenRows(1);
+  main.setRightToLeft(true);
+  // المثال في ورقة مستقلة حتى لا يُنشر في القناة خطأً
+  const ex = ss.insertSheet('مثال');
+  ex.appendRow(head);
+  ex.appendRow([1, FIQH
+    ? ['📚 اسم الباب', '✦ عنوان المسألة', '', '🔹 القول الأول: نص القول ومن قال به.', 'الدليل:', '- نص الدليل (١)', '',
+       '🔹 القول الثاني: نص القول ومن قال به.', 'الدليل:', '- نص الدليل', '', '⚖️ الترجيح: القول الأول', 'سببه: سبب الترجيح.', '',
+       '📖 ' + BOOK_SHORT + ' ١/٢٥', 'ــــــــــ', '(١) تخريج الدليل.'].join('\n')
+    : ['📚 اسم الباب', '✦ عنوان الفائدة', '', 'نص الفائدة كما في الكتاب (١)', '', '📖 ' + BOOK_SHORT + ' ١/٢٥', 'ــــــــــ', '(١) التخريج.'].join('\n'),
+    '', '', DEFAULT_KITAB]);
+  ex.setRightToLeft(true);
+  const site = ss.insertSheet('site');
+  site.getRange('B1:C5').setValues([['', ''], ['تشغيل', 'النشر اليومي'], ['تشغيل', 'مسائل المواسم'], ['إيقاف', 'البودكاست اليومي'], ['إيقاف', 'أحكام الطقس']]);
+  PropertiesService.getScriptProperties().setProperty('SHEET_ID', ss.getId());
+  console.log('✅ أُنشئ الجدول: ' + ss.getUrl());
+}
+
+/* يفحص البطاقة والرموز والجدول قبل التشغيل، ولا ينشر شيئًا */
+function checkBook() {
+  const bad = bookProblems_(), ok = [];
+  const props = PropertiesService.getScriptProperties();
+  const api = (key, method) => JSON.parse(UrlFetchApp.fetch('https://api.telegram.org/bot' + props.getProperty(key) + '/' + method, { muteHttpExceptions: true }).getContentText());
+  ['BOT_TOKEN', 'ASK_TOKEN'].forEach(key => {
+    if (!props.getProperty(key)) return bad.push('خاصية ' + key + ' ناقصة.');
+    const me = api(key, 'getMe');
+    if (!me.ok) return bad.push('رمز ' + key + ' غير صحيح: ' + me.description);
+    ok.push(key + ': @' + me.result.username);
+    if (key === 'ASK_TOKEN' && BM_BOT && me.result.username.toLowerCase() !== BM_BOT.toLowerCase()) bad.push('معرّف البوت في البطاقة @' + BM_BOT + ' والرمز للبوت @' + me.result.username + '.');
+    if (key === 'BOT_TOKEN' && CHANNEL) {
+      const cm = api(key, 'getChatMember?chat_id=' + encodeURIComponent(CHANNEL) + '&user_id=' + me.result.id);
+      if (cm.ok && cm.result.status === 'administrator' && cm.result.can_post_messages) ok.push('البوت مشرف في ' + CHANNEL);
+      else bad.push('اجعل البوت @' + me.result.username + ' مشرفًا في ' + CHANNEL + ' مع صلاحية النشر.');
+    }
+  });
+  if (!props.getProperty('WEBAPP_URL')) bad.push('خاصية WEBAPP_URL ناقصة (رابط تطبيق الويب بعد النشر).');
+  if (!props.getProperty('GEMINI_KEY')) ok.push('تنبيه: لا يوجد GEMINI_KEY، فالإجابة الذكية والصوت لا يعملان.');
+  if (SHEET_ID) {
+    const sh = sheet_(), last = sh.getLastRow();
+    const rows = last ? sh.getRange(1, 1, last, 5).getValues() : [];
+    let n = 0;
+    const wrong = [];
+    for (let r = FIRST_ROW; r <= last; r++) {
+      const v = rows[r - 1], text = String(v[1] || '').trim();
+      if (String(v[2]).trim() === 'مستبعد' || (!text && !String(v[0]).trim())) continue;
+      n++;
+      const L = text.split('\n'), e = [];
+      if (!text) e.push('النص فارغ');
+      else {
+        if (!String(v[0]).trim()) e.push('عمود الرقم فارغ فلن تُنشر');
+        if (!/^📚\s*\S/.test(L[0])) e.push('السطر الأول ليس «📚 اسم الباب»');
+        if (!L.some(l => /^\s*✦\s*\S/.test(l))) e.push('لا يوجد عنوان يبدأ بـ ✦');
+        if (text.length > 3800) e.push('النص أطول من حد تيليجرام (' + text.length + ' من ٣٨٠٠ حرف)');
+      }
+      if (e.length) wrong.push('صف ' + r + ': ' + e.join('، '));
+    }
+    if (!n) bad.push('لا توجد فوائد في الورقة الأولى من الجدول.');
+    else ok.push('فوائد الجدول: ' + n);
+    wrong.slice(0, 20).forEach(w => bad.push(w));
+    if (wrong.length > 20) bad.push('و' + (wrong.length - 20) + ' صفوف أخرى فيها أخطاء.');
+  }
+  const out = ok.map(x => '✅ ' + x).concat(bad.map(x => '❌ ' + x)).join('\n') + (bad.length ? '\n\nأصلح ما سبق ثم أعد الفحص.' : '\n\nكل شيء جاهز 🌿');
+  console.log(out);
+  return out;
+}
+
+/* صفحة عامة بسيطة للكتاب، تُعرض إن كانت خانة A1 في ورقة site فارغة */
+function bookPage_() {
+  return '<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><style>' +
+    'body{font-family:Amiri,"Noto Naskh Arabic",serif;background:#fbf7ec;color:#1f2a24;margin:0;line-height:1.9}' +
+    'header{background:#0f3d2e;color:#fff;text-align:center;padding:24px 16px}h1{margin:0;font-size:26px}header p{margin:4px 0;color:#e8c766}' +
+    'main{max-width:760px;margin:auto;padding:16px}input{width:100%;box-sizing:border-box;padding:12px;font:inherit;border:1px solid #14573f;border-radius:8px}' +
+    'details{background:#fff;border-radius:8px;margin:10px 0;padding:10px 14px}summary{cursor:pointer;font-weight:bold;color:#14573f}small{color:#5b6b62}pre{white-space:pre-wrap;font:inherit;margin:8px 0}a{color:#cfe3d8}' +
+    '</style></head><body><header><h1>' + esc_(BOOK_NAME) + '</h1><p>' + esc_(CARD_AUTHOR) + '</p><a target="_blank" href="https://t.me/' + esc_(BM_BOT) + '">' + esc_(BOT_TITLE) + '</a></header>' +
+    '<main><input id="q" aria-label="ابحث" placeholder="ابحث في الكتاب"><p id="n" role="status">جارٍ التحميل…</p><div id="l"></div></main><script>' +
+    'var D=[],q=document.getElementById("q"),n=document.getElementById("n"),l=document.getElementById("l");' +
+    'function norm(s){return s.replace(/[\\u064B-\\u065F\\u0670\\u0640]/g,"").replace(/[إأآ]/g,"ا").replace(/ى/g,"ي").replace(/ة/g,"ه")}' +
+    'function el(t,x,p){var e=document.createElement(t);e.textContent=x;p.appendChild(e);return e}' +
+    'function show(){var k=norm(q.value.trim()),r=D.filter(function(d){return d.k.indexOf(k)!==-1});l.textContent="";' +
+    'n.textContent="عدد النتائج: "+r.length+(r.length>50?" (يُعرض أول 50، فاكتب كلمة أدق)":"");' +
+    'r.slice(0,50).forEach(function(d){var b=document.createElement("details");el("summary",d.v[2],b);el("small",d.v[0]+" — "+d.v[1],b);el("pre",d.v[3],b);l.appendChild(b)})}' +
+    'q.oninput=show;google.script.run.withSuccessHandler(function(v){D=v.map(function(x){return{v:x,k:norm(x.join(" "))}});show()})' +
+    '.withFailureHandler(function(){n.textContent="تعذّر تحميل الكتاب، حدّث الصفحة."}).siteData();' +
+    '</script></body></html>';
 }
