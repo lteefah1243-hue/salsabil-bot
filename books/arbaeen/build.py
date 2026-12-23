@@ -72,6 +72,8 @@ gem(B3, 'هل تقديم الحج على الصوم خطأ من الراوي؟',
 ]
 from part2 import rows as part2  # الأحاديث ٤-١٠
 ROWS += part2(matn, five, gem, D, T, R, M, H)
+from part3 import rows as part3  # الأحاديث ١١-٢٠
+ROWS += part3(matn, five, gem, D, T, R, M, H)
 HEAD = ['الرقم', 'نص الفائدة', 'رقم الرسالة (يكتبه البوت)', 'فهرس الباب (يكتبه البوت)', 'الكتاب', 'ملاحظات المراجع']
 if __name__ == '__main__':
     wb = Workbook(); ws = wb.active; ws.title = 'الفوائد'; ws.sheet_view.rightToLeft = True; ws.freeze_panes = 'A2'
