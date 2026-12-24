@@ -1423,7 +1423,7 @@ function pdfTest() {
 }
 
 /* ================== الصوت: كلّمه ويكلّمك، والاستماع للمسائل ================== */
-const TTS_VER = 't3';
+const TTS_VER = 't4';
 
 /* سؤال صوتي: يُفرَّغ نصًّا ثم يُجاب عنه نصًّا وصوتًا */
 function askVoice_(m) {
@@ -1573,18 +1573,41 @@ function ttsModels_() {
   return fixed ? [fixed].concat(list.filter(m => m !== fixed)) : list;
 }
 
-/* يبطّئ الإلقاء قليلًا دون تغيير الصوت: يطيل الوقفات بين الجمل والكلمات (TTS_PAUSE، الافتراضي ١٫٧) */
+/* يبطّئ الإلقاء قليلًا دون تغيير الصوت: يطيل الوقفات بين الجمل والكلمات (TTS_PAUSE، الافتراضي ١٫٧)
+   ويكتم أصوات الشهيق (التنفّس) التي يضعها نموذج الصوت في الوقفات (TTS_BREATH: أعلى ارتفاع للشهقة، الافتراضي ٤٠٠٠، و٠ يوقفه) */
 function ttsStretch_(pcm, rate) {
-  const f = Number(PropertiesService.getScriptProperties().getProperty('TTS_PAUSE') || 1.7);
-  if (!(f > 1)) return pcm;
+  const props = PropertiesService.getScriptProperties();
+  const f = Number(props.getProperty('TTS_PAUSE') || 1.7);
+  const bMax = Number(props.getProperty('TTS_BREATH') || 4000);
   const fb = Math.round(rate / 100) * 2;                 // إطار ١٠ ملّي ثانية بالبايت
+  const nf = Math.ceil(pcm.length / fb), peak = new Array(nf);
+  for (let k = 0; k < nf; k++) {
+    let mx = 0; const end = Math.min((k + 1) * fb, pcm.length);
+    for (let j = k * fb; j + 1 < end; j += 2) { const v = Math.abs((pcm[j + 1] << 8) | (pcm[j] & 255)); if (v > mx) mx = v; }
+    peak[k] = mx;
+  }
+  const SIL = 600;
+  // الشهقة: صوت خافت بين وقفتين (قبله وقفة ١٠٠ م.ث على الأقل، وبعده ٣٠ م.ث)، طوله ٦٠ إلى ٧٠٠ م.ث، ولا يبلغ ارتفاع الكلام
+  const mute = new Array(nf).fill(false);
+  if (bMax > SIL) {
+    let k = 0;
+    while (k < nf) {
+      if (peak[k] >= SIL) { k++; continue; }
+      let s0 = k; while (k < nf && peak[k] < SIL) k++;
+      const silBefore = k - s0;
+      let e = k, top = 0; while (e < nf && peak[e] >= SIL && peak[e] < bMax * 1.5) { top = Math.max(top, peak[e]); e++; }
+      let s2 = e; while (s2 < nf && peak[s2] < SIL) s2++;
+      const len = e - k, silAfter = s2 - e;
+      if (silBefore >= 10 && len >= 6 && len <= 70 && top < bMax && (silAfter >= 3 || e >= nf)) for (let x = k; x < e; x++) mute[x] = true;
+    }
+  }
   const out = []; let run = 0;
-  const flush = () => { if (run >= 8) { const extra = Math.round(run * (f - 1)) * fb; for (let k = 0; k < extra; k++) out.push(0); } run = 0; };
-  for (let i = 0; i < pcm.length; i += fb) {
-    let mx = 0; const end = Math.min(i + fb, pcm.length);
-    for (let j = i; j + 1 < end; j += 2) { const v = Math.abs((pcm[j + 1] << 8) | (pcm[j] & 255)); if (v > mx) mx = v; }
-    if (mx < 600) run++; else flush();
-    for (let j = i; j < end; j++) out.push(pcm[j]);
+  const flush = () => { if (f > 1 && run >= 8) { const extra = Math.round(run * (f - 1)) * fb; for (let q = 0; q < extra; q++) out.push(0); } run = 0; };
+  for (let k = 0; k < nf; k++) {
+    const st = k * fb, end = Math.min(st + fb, pcm.length);
+    if (mute[k]) continue;                              // تُحذف الشهقة ولا تُحسب في الوقفة
+    if (peak[k] < SIL) run++; else flush();
+    for (let j = st; j < end; j++) out.push(pcm[j]);
   }
   flush();
   return out;
