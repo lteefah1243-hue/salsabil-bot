@@ -842,7 +842,7 @@ function aiTest() {
 }
 
 /* ================== بطاقة المسألة المصوّرة (لحالات الواتساب) ================== */
-const CARD_VER = 'c5';
+const CARD_VER = 'c6';
 const CARD_AUTHOR = BK.author || '';
 const CARD_C = { bg: '#0f3d2e', gold: '#d4af37', cream: '#fbf7ec', ink: '#1f2a24', green: '#14573f', gray: '#5b6b62', soft: '#cfe3d8' };
 
@@ -917,6 +917,17 @@ function cardParts_(it) {
     const why = lines.slice(ti + 1).filter(l => /^سببه/.test(l.trim()));
     if (why.length) tarjih += '\n' + why.join(' ');
   }
+  // مقدمة المسألة قبل الأقوال، والتنبيهات (📌) بعدها؛ تظهر في البطاقة أيضًا
+  let intro = '';
+  const t1 = lines.findIndex(l => l.trim().startsWith('✦'));
+  if (qs.length && qIdx[0] > t1 + 1) intro = lines.slice(t1 + 1, qIdx[0]).filter(l => l.trim()).join(' ');
+  const nIdx = lines.findIndex(l => l.startsWith('📌'));
+  let note = '';
+  if (nIdx >= 0) {
+    const nl = [lines[nIdx].replace(/^📌\s*/, '')];
+    for (let i = nIdx + 1; i < lines.length && !/^(🔹|⚖️|📖|🤖)/.test(lines[i]); i++) if (lines[i].trim()) nl.push(lines[i].trim());
+    note = nl.join(' ');
+  }
   let prose = '';
   if (!qs.length) {
     const t0 = lines.findIndex(l => l.trim().startsWith('✦'));
@@ -927,7 +938,7 @@ function cardParts_(it) {
     const m = l.trim().match(/^\(([٠-٩]+)\)\s*(.+)$/);
     if (m) notes[m[1]] = cardClean_(m[2], true);
   });
-  return { title: cardClean_(it.title), sub: it.kitab + ' — ' + cardClean_(it.bab), qs, tarjih, prose, notes, page };
+  return { title: cardClean_(it.title), sub: it.kitab + ' — ' + cardClean_(it.bab), qs, tarjih, prose, notes, page, intro, note };
 }
 
 /* يبني نص البطاقة بدرجة تفصيل معينة: ٠ = كل شيء، وكلما زادت الدرجة اختُصر */
@@ -935,6 +946,7 @@ function cardBuild_(p, lvl) {
   const cut = (t, n) => n ? cardCut_(t, n) : cardClean_(t, true);
   const qCut = [0, 0, 0, 260, 160][lvl], evMode = ['all', 'first', 'none', 'none', 'none'][lvl];
   const segs = [];
+  if (p.qs.length && p.intro) segs.push({ t: cut(p.intro, [0, 0, 400, 260, 160][lvl]) + '\n' });
   if (p.qs.length) {
     p.qs.forEach((x, i) => {
       segs.push({ t: x.label, b: true, c: CARD_C.green });
@@ -948,6 +960,10 @@ function cardBuild_(p, lvl) {
     });
   } else {
     segs.push({ t: cut(p.prose, [0, 0, 900, 700, 520][lvl]) });
+  }
+  if (p.note) {
+    segs.push({ t: '\nتنبيه: ', b: true, c: CARD_C.green });
+    segs.push({ t: cut(p.note, [0, 0, 420, 260, 160][lvl]) });
   }
   const tarjih = p.tarjih ? cut(p.tarjih, [0, 0, 0, 220, 160][lvl]) : '';
   const shown = p_refs_(segs.map(x => x.t).join(' ') + ' ' + tarjih);
